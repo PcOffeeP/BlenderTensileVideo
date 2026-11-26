@@ -1,0 +1,542 @@
+{
+  "schema_version": "phase0-pilot-audit/1",
+  "palette_disjointness": {
+    "passed": true,
+    "min_delta_e_threshold": 15.0,
+    "training_pool_hex_count": 34,
+    "scene_index_csv_loaded": true,
+    "materials": {
+      "cfrp_obsidian": {
+        "hex": "#1B2028",
+        "min_delta_e": 27.333,
+        "nearest_training_hex": "#595D65",
+        "passed": true
+      },
+      "polymer_crimson": {
+        "hex": "#B92942",
+        "min_delta_e": 29.363,
+        "nearest_training_hex": "#9D5239",
+        "passed": true
+      },
+      "ceramic_rose_alumina": {
+        "hex": "#E09EB5",
+        "min_delta_e": 17.466,
+        "nearest_training_hex": "#AB7695",
+        "passed": true
+      }
+    }
+  },
+  "clips": {
+    "veval_p0_explosive_pos": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_explosive_pos",
+        "pair_id": "veval_p0_explosive",
+        "variant": "pos",
+        "seed": 900101001,
+        "fps": 30,
+        "total_frames": 120,
+        "event_frame": 62,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "pre_event_connected": true,
+        "pre_event_unintended_slip": 0.0,
+        "free_shard_count": 23,
+        "large_fragment_count": 2,
+        "orig_gauge_volume": 0.33152,
+        "total_voronoi_volume": 0.33152,
+        "volume_error_pct": 0.0,
+        "volume_conservation_passed": true,
+        "post_event_window_min_visible_moving_vol_pct": 91.74,
+        "post_event_window_mean_visible_moving_vol_pct": 98.54,
+        "post_event_visibility_passed": true,
+        "final_tray_resting_shards": 14,
+        "final_tray_visible_shards": 14,
+        "final_lower_grip_resting_shards": 1,
+        "final_tray_resting_vol_pct": 65.17,
+        "final_floating_shards": 0,
+        "tray_landing_passed": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_explosive_pos.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 343603,
+        "min_frame_luma": 162.27,
+        "max_frame_luma": 172.13,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_explosive_pos_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    },
+    "veval_p0_explosive_neg": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_explosive_neg",
+        "pair_id": "veval_p0_explosive",
+        "variant": "neg",
+        "seed": 900101001,
+        "fps": 30,
+        "total_frames": 120,
+        "event_frame": 62,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "pre_event_connected": true,
+        "pre_event_unintended_slip": 0.0,
+        "free_shard_count": 0,
+        "large_fragment_count": 0,
+        "volume_conservation_passed": true,
+        "post_event_visibility_passed": true,
+        "tray_landing_passed": true,
+        "clean_two_piece_snap": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_explosive_neg.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 212414,
+        "min_frame_luma": 162.27,
+        "max_frame_luma": 167.92,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_explosive_neg_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    },
+    "veval_p0_unclamped_pos": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_unclamped_pos",
+        "pair_id": "veval_p0_unclamped",
+        "variant": "pos",
+        "seed": 900102001,
+        "fps": 30,
+        "total_frames": 120,
+        "event_onset_frame": 28,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "pre_event_connected": true,
+        "frame1_slip": 0.0,
+        "lower_grip_max_slip": 0.0,
+        "final_upper_grip_slip": 1.1275,
+        "final_gauge_strain_pct": -0.24,
+        "final_pulled_completely_free": true,
+        "audit_passed": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_unclamped_pos.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 235551,
+        "min_frame_luma": 165.85,
+        "max_frame_luma": 176.29,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_unclamped_pos_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    },
+    "veval_p0_unclamped_neg": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_unclamped_neg",
+        "pair_id": "veval_p0_unclamped",
+        "variant": "neg",
+        "seed": 900102001,
+        "fps": 30,
+        "total_frames": 120,
+        "event_onset_frame": 28,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "pre_event_connected": true,
+        "frame1_slip": 0.0,
+        "lower_grip_max_slip": 0.0,
+        "final_upper_grip_slip": 0.0,
+        "final_gauge_strain_pct": 36.13,
+        "final_pulled_completely_free": false,
+        "audit_passed": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_unclamped_neg.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 239253,
+        "min_frame_luma": 165.85,
+        "max_frame_luma": 176.37,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_unclamped_neg_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    },
+    "veval_p0_crack_pos": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_crack_pos",
+        "pair_id": "veval_p0_crack",
+        "variant": "pos",
+        "seed": 900103001,
+        "fps": 30,
+        "total_frames": 120,
+        "crack_onset_frame": 38,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "connected_components_by_frame": {
+          "1": 1,
+          "35": 1,
+          "52": 1,
+          "69": 1,
+          "86": 1,
+          "103": 1,
+          "120": 1
+        },
+        "single_connected_component_all_frames": true,
+        "final_crack_mouth_opening": 0.21,
+        "central_bridge_width_ratio": 0.25,
+        "pre_event_connected": true,
+        "audit_passed": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_crack_pos.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 181103,
+        "min_frame_luma": 168.15,
+        "max_frame_luma": 169.1,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_crack_pos_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    },
+    "veval_p0_crack_neg": {
+      "geometry_and_kinematics": {
+        "clip_id": "veval_p0_crack_neg",
+        "pair_id": "veval_p0_crack",
+        "variant": "neg",
+        "seed": 900103001,
+        "fps": 30,
+        "total_frames": 120,
+        "crack_onset_frame": null,
+        "render_engine": "BLENDER_EEVEE",
+        "camera_type": "PERSP",
+        "camera_lens_mm": 60.0,
+        "connected_components_by_frame": {
+          "1": 1,
+          "35": 1,
+          "52": 1,
+          "69": 1,
+          "86": 1,
+          "103": 1,
+          "120": 1
+        },
+        "single_connected_component_all_frames": true,
+        "final_crack_mouth_opening": 0.0,
+        "central_bridge_width_ratio": 1.0,
+        "pre_event_connected": true,
+        "audit_passed": true
+      },
+      "render_seconds": 0.0,
+      "decode_audit": {
+        "mp4_path": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_crack_neg.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 960,
+        "height": 720,
+        "decoded_frames": 120,
+        "duration_sec": 4.0,
+        "file_size_bytes": 176006,
+        "min_frame_luma": 168.15,
+        "max_frame_luma": 169.39,
+        "black_frame_count": 0,
+        "ffmpeg_decode_ok": true
+      },
+      "contact_sheet": {
+        "contact_sheet_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/veval_p0_crack_neg_contact_sheet_8f.png",
+        "dec006_indices": [
+          0,
+          17,
+          34,
+          51,
+          68,
+          85,
+          102,
+          119
+        ],
+        "timestamps_sec": [
+          0.0,
+          0.567,
+          1.133,
+          1.7,
+          2.267,
+          2.833,
+          3.4,
+          3.967
+        ]
+      }
+    }
+  },
+  "pairs": {
+    "veval_p0_explosive": {
+      "pos_id": "veval_p0_explosive_pos",
+      "neg_id": "veval_p0_explosive_neg",
+      "frame0_match": {
+        "mse": 0.0,
+        "psnr_db": "inf",
+        "ssim": 1.0,
+        "passed": true
+      },
+      "peak_frame_idx": 68,
+      "peak_frame_similarity": {
+        "mse": 990.776801,
+        "psnr_db": 18.171,
+        "ssim": 0.929943,
+        "passed": false
+      },
+      "final_frame_similarity": {
+        "mse": 829.51555,
+        "psnr_db": 18.943,
+        "ssim": 0.948565,
+        "passed": false
+      },
+      "roi_peak_similarity": {
+        "mse": 4010.633932,
+        "psnr_db": 12.099,
+        "ssim": 0.74558,
+        "passed": false
+      },
+      "roi_final_similarity": {
+        "mse": 2962.236392,
+        "psnr_db": 13.415,
+        "ssim": 0.871124,
+        "passed": false
+      },
+      "max_pixel_diff_peak": 172.0,
+      "max_pixel_diff_final": 159.0,
+      "changed_pixels_ge40_peak": 42299,
+      "changed_pixels_ge40_final": 34629,
+      "anti_shortcut_passed": true,
+      "post_event_divergence_passed": true
+    },
+    "veval_p0_unclamped": {
+      "pos_id": "veval_p0_unclamped_pos",
+      "neg_id": "veval_p0_unclamped_neg",
+      "frame0_match": {
+        "mse": 0.425693,
+        "psnr_db": 51.84,
+        "ssim": 0.997385,
+        "passed": true
+      },
+      "peak_frame_idx": 102,
+      "peak_frame_similarity": {
+        "mse": 240.585424,
+        "psnr_db": 24.318,
+        "ssim": 0.958722,
+        "passed": false
+      },
+      "final_frame_similarity": {
+        "mse": 255.060267,
+        "psnr_db": 24.064,
+        "ssim": 0.958377,
+        "passed": false
+      },
+      "roi_peak_similarity": {
+        "mse": 803.450367,
+        "psnr_db": 19.081,
+        "ssim": 0.871408,
+        "passed": false
+      },
+      "roi_final_similarity": {
+        "mse": 839.083666,
+        "psnr_db": 18.893,
+        "ssim": 0.87163,
+        "passed": false
+      },
+      "max_pixel_diff_peak": 180.0,
+      "max_pixel_diff_final": 180.0,
+      "changed_pixels_ge40_peak": 21709,
+      "changed_pixels_ge40_final": 22738,
+      "anti_shortcut_passed": true,
+      "post_event_divergence_passed": true
+    },
+    "veval_p0_crack": {
+      "pos_id": "veval_p0_crack_pos",
+      "neg_id": "veval_p0_crack_neg",
+      "frame0_match": {
+        "mse": 0.0,
+        "psnr_db": "inf",
+        "ssim": 1.0,
+        "passed": true
+      },
+      "peak_frame_idx": 102,
+      "peak_frame_similarity": {
+        "mse": 48.331566,
+        "psnr_db": 31.288,
+        "ssim": 0.99314,
+        "passed": false
+      },
+      "final_frame_similarity": {
+        "mse": 49.867546,
+        "psnr_db": 31.153,
+        "ssim": 0.993007,
+        "passed": false
+      },
+      "roi_peak_similarity": {
+        "mse": 208.344475,
+        "psnr_db": 24.943,
+        "ssim": 0.983559,
+        "passed": false
+      },
+      "roi_final_similarity": {
+        "mse": 215.061718,
+        "psnr_db": 24.805,
+        "ssim": 0.983426,
+        "passed": false
+      },
+      "max_pixel_diff_peak": 213.0,
+      "max_pixel_diff_final": 212.0,
+      "changed_pixels_ge40_peak": 1134,
+      "changed_pixels_ge40_final": 1155,
+      "anti_shortcut_passed": true,
+      "post_event_divergence_passed": true
+    }
+  },
+  "overview": {
+    "overview_png": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/phase0_3pair_overview.png",
+    "overview_mp4": "/Users/pcoffeep/AgentPlayground/active-projects/BlenderTensileVideo-eval-phase0/outputs/phase0-pilot/phase0_3pair_overview.mp4",
+    "overview_mp4_resolution": "1440x720",
+    "overview_mp4_frames": 120
+  },
+  "all_gates_passed": true
+}

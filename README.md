@@ -18,10 +18,12 @@ V1 的[单参数设计](docs/history/video-v1/fracture-variation-stage1.md)、[�
 
 ## 审核候选
 
-打开 [review/](review/) 即可看片，每条 MP4 旁的同名 JSON 记录其审核状态。当前共 12 条：
+打开 [review/](review/) 即可看片，每条 MP4 旁的同名 JSON 记录其审核状态。当前共 81 条：
 
 | 批次 | 待确认事项 |
 |---|---|
+| [独立外观与装夹，12 条](review/visual-space-20261121/) | [53 秒新旧对照](review/visual-space-20261121/overview/Tensile-Visual-Space.mp4)。四类材料各三种合成设定。新试样、夹具与表面已复核，画面与标签待用户确认。 |
+| [参数覆盖批次，57 条](review/parameter-coverage-20261120/) | [22 章三列对照视频](review/parameter-coverage-20261120/overview/Tensile-Parameter-Atlas.mp4)覆盖四类材料、十种基础模板及三类特殊场景。逐片画面与标签待审。 |
 | [完整场景补样，3 条](review/supplement-20261114/) | 双侧开裂和未夹紧的画面已认可，五类标签待审。爆炸性断裂的画面与标签均待审。 |
 | [独立合成批次，8 条](review/independent-batch-20261114/) | 4 条脆断与 4 条韧断的画面、标签待审，尤其留意首帧已断及末帧才断的可见线索。 |
 | [独立陶瓷试片，1 条](review/independent-pilot-20261114/) | 陶瓷脆断的画面、标签待审。同批旧金属逐侧撕裂方案已否决。 |

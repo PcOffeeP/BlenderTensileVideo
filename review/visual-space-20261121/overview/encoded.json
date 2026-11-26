@@ -1,0 +1,66 @@
+{
+  "sha256": "cc0cddbbb1d2cd91ead68f110630e4b43df7aec660e93dce430733c0c35e797a",
+  "frames": 1272,
+  "fps": 24,
+  "duration_s": 53,
+  "width": 1920,
+  "height": 1080,
+  "chapters": [
+    {
+      "id": 0,
+      "time_base": "1/1000",
+      "start": 0,
+      "start_time": "0.000000",
+      "end": 5000,
+      "end_time": "5.000000",
+      "tags": {
+        "title": "新旧场景对照"
+      }
+    },
+    {
+      "id": 1,
+      "time_base": "1/1000",
+      "start": 5000,
+      "start_time": "5.000000",
+      "end": 17000,
+      "end_time": "17.000000",
+      "tags": {
+        "title": "金属"
+      }
+    },
+    {
+      "id": 2,
+      "time_base": "1/1000",
+      "start": 17000,
+      "start_time": "17.000000",
+      "end": 29000,
+      "end_time": "29.000000",
+      "tags": {
+        "title": "高分子"
+      }
+    },
+    {
+      "id": 3,
+      "time_base": "1/1000",
+      "start": 29000,
+      "start_time": "29.000000",
+      "end": 41000,
+      "end_time": "41.000000",
+      "tags": {
+        "title": "复合材料"
+      }
+    },
+    {
+      "id": 4,
+      "time_base": "1/1000",
+      "start": 41000,
+      "start_time": "41.000000",
+      "end": 53000,
+      "end_time": "53.000000",
+      "tags": {
+        "title": "陶瓷"
+      }
+    }
+  ],
+  "full_decode": true
+}
