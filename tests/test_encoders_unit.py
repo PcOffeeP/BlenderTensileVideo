@@ -22,19 +22,52 @@ class TestIndependentBatchEncode:
         with pytest.raises(SystemExit, match="Refusing to overwrite"):
             batch_enc.main()
 
-    def test_rejects_missing_or_empty_input_frames(self, tmp_path: Path, monkeypatch):
+    def test_rejects_missing_input_frame_without_calling_ffmpeg(self, tmp_path: Path, monkeypatch):
         frames = tmp_path / "frames"
         frames.mkdir()
-        # Create an empty first frame (0 bytes)
-        (frames / "demo_0000.png").write_bytes(b"")
+        for i in range(599):
+            (frames / f"demo_{i:04d}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         out = tmp_path / "out.mp4"
+        called = False
+
+        def fail_if_called(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("ffmpeg must not be invoked when input frames are missing")
+
+        monkeypatch.setattr(batch_enc.subprocess, "run", fail_if_called)
         monkeypatch.setattr(
             sys,
             "argv",
             ["independent_batch_encode.py", "--case", "demo", "--frames", str(frames), "--output", str(out)],
         )
-        with pytest.raises(SystemExit, match="Missing or empty input frame"):
+        with pytest.raises(SystemExit, match="demo_0599\\.png"):
             batch_enc.main()
+        assert called is False
+
+    def test_rejects_zero_byte_input_frame_without_calling_ffmpeg(self, tmp_path: Path, monkeypatch):
+        frames = tmp_path / "frames"
+        frames.mkdir()
+        for i in range(599):
+            (frames / f"demo_{i:04d}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (frames / "demo_0599.png").write_bytes(b"")
+        out = tmp_path / "out.mp4"
+        called = False
+
+        def fail_if_called(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("ffmpeg must not be invoked when an input frame is 0 bytes")
+
+        monkeypatch.setattr(batch_enc.subprocess, "run", fail_if_called)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["independent_batch_encode.py", "--case", "demo", "--frames", str(frames), "--output", str(out)],
+        )
+        with pytest.raises(SystemExit, match="demo_0599\\.png"):
+            batch_enc.main()
+        assert called is False
 
     def test_invokes_ffmpeg_when_all_600_nonempty_frames_exist(self, tmp_path: Path, monkeypatch):
         frames = tmp_path / "frames"

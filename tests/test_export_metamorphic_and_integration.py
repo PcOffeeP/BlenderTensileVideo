@@ -194,7 +194,7 @@ class TestOfflineIntegrationPipeline:
     def test_export_rows_detects_tampered_hash_out_of_range_event_and_status_mismatch(
         self, tmp_path: Path, monkeypatch
     ):
-        # 1. Video SHA256 mismatch
+        # 1a. Video SHA256 mismatch
         bad_hash_manifest, bad_hash_media = build_synthetic_dataset(
             tmp_path / "bad_hash",
             [{"id": "v1", "indexed_sha256": "0" * 64}],
@@ -202,6 +202,15 @@ class TestOfflineIntegrationPipeline:
         monkeypatch.setattr(evl, "media_info", lambda p, _: dict(bad_hash_media[str(p.resolve())]))
         with pytest.raises(ValueError, match="indexed SHA256 mismatch"):
             evl.export_rows(bad_hash_manifest, "ffprobe")
+
+        # 1b. Metadata-only SHA256 mismatch
+        bad_meta_hash_manifest, bad_meta_hash_media = build_synthetic_dataset(
+            tmp_path / "bad_meta_hash",
+            [{"id": "v1_meta", "indexed_metadata_sha256": "0" * 64}],
+        )
+        monkeypatch.setattr(evl, "media_info", lambda p, _: dict(bad_meta_hash_media[str(p.resolve())]))
+        with pytest.raises(ValueError, match="indexed SHA256 mismatch"):
+            evl.export_rows(bad_meta_hash_manifest, "ffprobe")
 
         # 2. Event frame outside encoded video frames
         oob_manifest, oob_media = build_synthetic_dataset(
@@ -245,10 +254,13 @@ class TestCommittedVideoV1StaticContract:
             header = tuple(reader.fieldnames or ())
             csv_rows = list(reader)
 
-        # Header, row count, ID alignment, and uniqueness
+        # Header, row count, CSV SHA-256, ID alignment, and uniqueness
+        labels_meta = manifest["validation_dataset"]["labels"]
+        assert evl.sha256(labels_csv_path) == labels_meta["sha256"]
+        assert tuple(labels_meta["columns"]) == evl.TAG_COLUMNS
         assert header == evl.TAG_COLUMNS
         assert len(header) == 28
-        assert len(csv_rows) == manifest["validation_dataset"]["video_count"] == len(members)
+        assert len(csv_rows) == labels_meta["row_count"] == manifest["validation_dataset"]["video_count"] == len(members)
         csv_ids = [row["id"] for row in csv_rows]
         assert len(set(csv_ids)) == len(csv_ids)
         assert csv_ids == member_ids
