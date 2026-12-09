@@ -1,0 +1,3 @@
+# Non-candidate visual comparison & handoff reference package (Phase 0).
+# Contains paired pilot clips + overview reel + a single aggregated audit_report.json,
+# rather than one-to-one MP4/JSON review candidates; excluded from export_video_labels.py --summary.

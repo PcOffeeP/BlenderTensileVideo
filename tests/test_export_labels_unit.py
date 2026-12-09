@@ -547,3 +547,80 @@ class TestValidationReviewAndSummary:
         )
         with pytest.raises(ValueError, match="Duplicate validation or supplement ID: v_1"):
             evl.index_summary(index, review_dir=review_dir)
+
+    def test_review_items_skips_marked_non_candidate_batch_but_guards_directory_marker(self, tmp_path: Path):
+        review_dir = tmp_path / "review"
+        standard = review_dir / "visual-space"
+        standard.mkdir(parents=True)
+        (standard / "clip_01.mp4").write_bytes(b"mp4")
+        (standard / "clip_01.json").write_text(
+            json.dumps({"id": "clip_01", "status": "candidate_awaiting_user_visual_and_label_review"}),
+            encoding="utf-8",
+        )
+
+        # Non-candidate reference package with unpaired MP4s and aggregated audit_report.json
+        ref_pkg = review_dir / "phase0-reference"
+        ref_pkg.mkdir(parents=True)
+        (ref_pkg / evl.NON_CANDIDATE_BATCH_MARKER).write_text("# reference only\n", encoding="utf-8")
+        (ref_pkg / "pilot_pos.mp4").write_bytes(b"mp4")
+        (ref_pkg / "overview.mp4").write_bytes(b"mp4")
+        (ref_pkg / "audit_report.json").write_text(
+            json.dumps({"schema_version": "phase0-pilot-audit/1", "all_gates_passed": True}),
+            encoding="utf-8",
+        )
+        # Non-directory entry under review/ is ignored cleanly
+        (review_dir / "README.md").write_text("# review\n", encoding="utf-8")
+
+        items = list(evl.review_items(review_dir))
+        assert items == [{"id": "clip_01", "status": "candidate_awaiting_user_visual_and_label_review"}]
+
+        # A directory named .review-queue-ignore must NOT bypass pairing validation
+        bad_pkg = review_dir / "fake-ignore"
+        (bad_pkg / evl.NON_CANDIDATE_BATCH_MARKER).mkdir(parents=True)
+        (bad_pkg / "orphan.json").write_text(json.dumps({"id": "orphan"}), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unpaired review files"):
+            list(evl.review_items(review_dir))
+
+    def test_summary_cli_runs_without_openpyxl_in_clean_subprocess(self, tmp_path: Path):
+        import subprocess
+        import sys
+
+        manifest_path = tmp_path / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "schema": "tensile-video-dataset/v1",
+                    "validation_dataset": {"id": "v1", "video_count": 1, "member_ids": ["v_1"]},
+                    "items": [{"id": "v_1", "status": "user_accepted_video"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        review_dir = tmp_path / "review"
+        batch = review_dir / "batch1"
+        batch.mkdir(parents=True)
+        (batch / "c_1.mp4").write_bytes(b"mp4")
+        (batch / "c_1.json").write_text(
+            json.dumps({"id": "c_1", "status": "candidate_awaiting_user_visual_and_label_review"}),
+            encoding="utf-8",
+        )
+
+        script_path = Path(evl.__file__).resolve()
+        probe = (
+            "import runpy, sys\n"
+            "sys.modules['openpyxl'] = None\n"
+            "sys.modules['openpyxl.styles'] = None\n"
+            "sys.modules['openpyxl.utils'] = None\n"
+            f"sys.argv = [{str(script_path)!r}, '--manifest', {str(manifest_path)!r}, "
+            f"'--review-dir', {str(review_dir)!r}, '--summary']\n"
+            f"runpy.run_path({str(script_path)!r}, run_name='__main__')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        payload = json.loads(proc.stdout)
+        assert payload["member_count"] == 1
+        assert payload["supplement_pending_review"] == 1

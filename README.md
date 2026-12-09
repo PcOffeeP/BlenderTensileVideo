@@ -18,15 +18,12 @@ V1 的[单参数设计](docs/history/video-v1/fracture-variation-stage1.md)、[�
 
 ## 审核候选
 
-打开 [review/](review/) 即可看片，每条 MP4 旁的同名 JSON 记录其审核状态。当前共 81 条：
+打开 [review/](review/) 即可看片，标准待审批次中每条 MP4 旁的同名 JSON 记录其审核状态。当前包含 **1 个标准待审批次（58 条）** 与 **1 个 Phase 0 对比参考包**：
 
-| 批次 | 待确认事项 |
+| 目录 | 定位与待确认事项 |
 |---|---|
-| [独立外观与装夹，12 条](review/visual-space-20261121/) | [53 秒新旧对照](review/visual-space-20261121/overview/Tensile-Visual-Space.mp4)。四类材料各三种合成设定。新试样、夹具与表面已复核，画面与标签待用户确认。 |
-| [参数覆盖批次，57 条](review/parameter-coverage-20261120/) | [22 章三列对照视频](review/parameter-coverage-20261120/overview/Tensile-Parameter-Atlas.mp4)覆盖四类材料、十种基础模板及三类特殊场景。逐片画面与标签待审。 |
-| [完整场景补样，3 条](review/supplement-20261114/) | 双侧开裂和未夹紧的画面已认可，五类标签待审。爆炸性断裂的画面与标签均待审。 |
-| [独立合成批次，8 条](review/independent-batch-20261114/) | 4 条脆断与 4 条韧断的画面、标签待审，尤其留意首帧已断及末帧才断的可见线索。 |
-| [独立陶瓷试片，1 条](review/independent-pilot-20261114/) | 陶瓷脆断的画面、标签待审。同批旧金属逐侧撕裂方案已否决。 |
+| [独立外观与装夹，58 条](review/visual-space-20261121/) | 虚拟训练扩充候选（初批 12 条 + 24 条材料与结局扩展 + 22 条倾角与夹具宽度扩展，见[58 条样片索引](review/visual-space-20261121/scene-index.csv)）。对照总览：[53 秒新旧对照](review/visual-space-20261121/overview/Tensile-Visual-Space.mp4)、[24 条扩展对照](review/visual-space-20261121/overview/Tensile-Expansion-24.mp4)、[22 条倾角对照](review/visual-space-20261121/overview/Tensile-Inclined-22.mp4)。技术与独立复核见 `audit/`，全部 58 条的画面与标签待用户确认。 |
+| [Phase 0 虚拟测评对照与交接包](review/phase0-eval-comparison-20261126/) | 非候选对比参考包（已通过 `.review-queue-ignore` 排除出标准候选统计）。含 3 组共 6 条 Blender 5.2.1 EEVEE 正反配对试样（爆炸性断裂、未夹紧滑脱、局部开裂）、[三组总览](review/phase0-eval-comparison-20261126/phase0_3pair_overview.mp4)与自动审计报告 [audit_report.json](review/phase0-eval-comparison-20261126/audit_report.json)；完整跨仓设计见[虚拟测评方案](docs/virtual-eval-v1-design-proposal-20261126.md)。 |
 
 ## 制作与收录
 
@@ -35,4 +32,4 @@ V1 的[单参数设计](docs/history/video-v1/fracture-variation-stage1.md)、[�
 3. **送审。** 将可观看的 MP4 和同名 JSON 放入 `review/<批次>/`，分别记录技术核验、画面及标签确认。
 4. **收录。** 用户确认用途后，将配对文件纳入指定版本的数据集，核验校验值并重导标签。已交付 V1 的成员固定。旧批次另有 22 个拟生成配置受几何检查阻断，若重启，先处理狗骨间隙和金属韧断体积回归。
 
-从项目根目录运行 `python3 generator/export_video_labels.py --summary` 可查询当前数量。独立交接时复制整个数据包即可；如需重导，再使用[标签导出器](generator/README.md#统一视频标注导出)。项目协作见 [AGENTS.md](AGENTS.md)。
+从项目根目录运行 `python3 generator/export_video_labels.py --summary` 可查询当前正式数据集与本地配对完整的标准审核队列数量（仅需 Python 标准库；在不含 `.mp4` 的纯 Git 检出目录中需本地视频就位）。独立交接时复制整个数据包即可；如需重导 CSV/XLSX，再使用[标签导出器](generator/README.md#统一视频标注导出)（需要 `openpyxl` 和 `ffprobe`）。项目协作见 [AGENTS.md](AGENTS.md)。

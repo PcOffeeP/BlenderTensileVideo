@@ -25,11 +25,8 @@ from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
-
 VERSION = "unified-video-label-export/2.0"
+NON_CANDIDATE_BATCH_MARKER = ".review-queue-ignore"
 TAG_COLUMNS = (
     "id", "video_path", "断裂时间点", "断裂模式", "材料类型", "清晰度", "断裂位置",
     "断裂帧数", "视频时长", "视频帧率", "视频总帧数", "has_fracture", "is_abnormal",
@@ -350,8 +347,12 @@ def review_items(directory):
     """Read the current queue from one MP4/JSON pair per clip and batch."""
     if not directory.is_dir():
         raise ValueError(f"Review directory not found: {directory}")
-    media = {p.with_suffix("") for p in directory.glob("*/*.mp4")}
-    records = {p.with_suffix("") for p in directory.glob("*/*.json")}
+    media, records = set(), set()
+    for batch in sorted(directory.iterdir()):
+        if not batch.is_dir() or (batch / NON_CANDIDATE_BATCH_MARKER).is_file():
+            continue
+        media.update(p.with_suffix("") for p in batch.glob("*.mp4"))
+        records.update(p.with_suffix("") for p in batch.glob("*.json"))
     if media != records:
         raise ValueError(f"Unpaired review files: {sorted(media ^ records)}")
     for stem in sorted(records):
@@ -488,6 +489,9 @@ def export_rows(index_path, ffprobe):
 
 
 def write_sheet(workbook, name, columns, rows, path_base=None):
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     sheet = workbook.create_sheet(name)
     sheet.append(columns)
     for row in rows:
@@ -540,6 +544,8 @@ def main():
             queue = project / "review"
         print(json.dumps(index_summary(json.loads(index_path.read_bytes()), queue), ensure_ascii=False, indent=2))
         return
+    from openpyxl import Workbook, load_workbook
+
     rows, details, checks, index_hash = export_rows(index_path, args.ffprobe)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
