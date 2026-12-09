@@ -144,7 +144,7 @@ python3 generator/independent_batch_encode.py --case ductile_02 --frames /absolu
 
 ## 统一视频标注导出
 
-[export_video_labels.py](export_video_labels.py)（`unified-video-label-export/2.0`）按参考表 `annotation-table-full.csv` 的 28 列及原顺序导出 CSV 和 Excel 主表。按清单 `validation_dataset.member_ids` 取整片及顺序，旧索引缺少该声明时沿用 `items`。运行需要 Python、openpyxl 和 ffprobe。
+[export_video_labels.py](export_video_labels.py)（`unified-video-label-export/2.0`）按参考表 `annotation-table-full.csv` 的 28 列及原顺序导出 CSV 和 Excel 主表。按清单 `validation_dataset.member_ids` 取整片及顺序，旧索引缺少该声明时沿用 `items`。运行 `--summary` 仅需 Python 标准库；完整导出需要 Python、openpyxl 和 ffprobe。
 
 | 字段 | 导出规则 |
 |---|---|
@@ -162,7 +162,7 @@ python3 generator/export_video_labels.py --summary
 python3 generator/export_video_labels.py --manifest datasets/video-V1/manifest.json --output-dir /absolute/new/label-output
 ```
 
-默认使用仓库内 V1 清单。项目内的 `--summary` 同时读取审核目录；单独复制的数据包可用 `--manifest <数据包>/manifest.json` 查询或导出。验收时将导出的 `all_videos_tag.csv` 与包内 `labels.csv` 比对。
+默认使用仓库内 V1 清单。项目内的 `--summary` 同时读取审核目录中未标记 `.review-queue-ignore` 的标准候选批次（要求本地 MP4 与同名 JSON 成对存在）；单独复制的数据包可用 `--manifest <数据包>/manifest.json` 查询或导出。验收时将导出的 `all_videos_tag.csv` 与包内 `labels.csv` 比对。
 
 适用范围为整段模拟视频标注整理；不创建下游13列输入或训练发布，不向切片复制整片标签。
 
