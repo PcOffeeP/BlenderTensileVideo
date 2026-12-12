@@ -156,8 +156,8 @@ flowchart LR
 | 编号 | Schema 字段名 | 层级 | 数据类型 / 合法范围 | 如何改变视频制作与曲线结果 | 联动项与守卫 | Eval / Train 采样策略 |
 |---|---|---|---|---|---|---|
 | **E1** | `fracture.outcome` | L1 | `enum(未呈现破坏, 局部破坏但仍连接, 完全断裂)` | **最顶层结果开关**：决定 `source_state`、曲线是否跌零与连通性 | 决定 `t_frac_pre`/`t_frac_post` 是否存在 | Eval/Train 全覆盖三态 |
-| **E2** | `fracture.mechanism` | L1 | `enum(韧性断裂, 脆性断裂, 半脆半韧断裂, 界面脱粘, 爆炸性断裂, 不适用)` | 切换断裂求解器、Voronoi 碎裂、层间剥离或颈缩分离及曲线卸载形态 | 严禁违背 `A1`/`D4`；半脆半韧须双证据 | Eval 按缺口全覆；Train 按 14 族配额 |
-| **E3** | `fracture.site_class` | L1 | `enum(标距内, 标距外非根部, 夹口根部, 不适用)` | 限定断裂带落于标距中段(`0.35–0.65L`)、偏端(`0.10–0.22L`)或齐根(`0–0.05L`) | 直接对应 `authoritative_site` | Eval A05 同材料三位置对照；Train 三类均衡 |
+| **E2** | `fracture.mechanism` | L1 | `enum(韧性断裂, 脆性断裂, 半脆半韧断裂, 界面脱粘, 爆炸性断裂, 不适用)` | 切换断裂求解器、Voronoi 碎裂、层间剥离或颈缩分离及曲线卸载形态 | 严禁违背 `A1`/`D4`；上游整片与下游流式 `authoritative_mode` 按 §6.1 双轨落盘（`DESIGN.md:77` vs `label.md:42`） | Eval 按缺口全覆；Train 按 14 族配额 |
+| **E3** | `fracture.site_class` | L1 | `enum(标距内, 标距外非根部, 夹口根部, 不适用)` | 限定断裂带落于标距中段(`0.35–0.65L`)、偏端(`0.10–0.22L`)或齐根(`0–0.05L`) | 上游 `metadata` 保留原词 `夹口根部`，导出 `labels.csv` 与 `streaming_timelines.jsonl` 的 `authoritative_site` 时**必须复用 `generator/export_video_labels.py:251-259` 映射 `夹口根部 → 夹持根部`**（防下游静默退化为 `无法判断`） | Eval A05 同材料三位置对照；Train 三类均衡 |
 | **E4** | `fracture.site_coord` | L2 | `float`（初始材料坐标） | 精确移动整个破坏区上下位置，校验整区两端均不越过 `E3` 边界 | 联动 `D6`/`B6`/`C3` | 在 `E3` 合法区间内采样 |
 | **E5** | `fracture.crack_init_count` | L1 | `enum(一处, 双侧, 多处, 不适用)` | 决定单侧边裂、双侧对向开裂（A09）还是多裂纹分叉（A10） | 联动 `E1`/`A09`/`A10` | A09 覆盖单/双侧；A10 强制多处 |
 | **E6** | `fracture.crack_angle_deg` | L1 | `float`（横向 `0°±8°`；斜裂 `20°–50°`） | 改变断口倾角与裂纹扩展方向 | 联动 `A4`/`E7` | Eval 锁定；Train 连续覆盖横/斜裂 |
@@ -227,7 +227,7 @@ flowchart LR
 |---|---|---|---|---:|---:|---|
 | **A01** | `metal_ductile_neck` | 圆棒/平板，先均匀伸长再局部高斯颈缩，断面锯齿/杯锥分离；曲线峰值后软化再归零 | `local_neck_ratio ∈ [0.35, 0.78]`（局部相对收缩）；`t_necking_start < t_frac_pre`；`max_grip_slip < 1e-4`；断后彻底分离 | 1 | 110 | 95 / 15 |
 | **A02** | `metal_brittle_snap` | 圆棒/窄板，断前应变 `< 3%`，整截面 1–2 帧快速分离；曲线近线性陡升垂直跌零 | `pre_strain < 0.03`；`local_neck_ratio >= 0.98`；`max_grip_slip < 1e-4`；`E8 <= 2` | 1 | 70 | 60 / 10 |
-| **A03** | `polymer_elongation_ductile` | 哑铃/圆绳/宽带，大伸长（15%–55%），断后弹性回缩衰减；曲线非线性爬升骤降 | `pre_strain >= 0.15`；`local_neck_ratio >= 0.96`（均匀无颈缩，`t_necking_start=None`）；全程无出画 | 0* | 90 | 75 / 15 |
+| **A03** | `polymer_elongation_ductile` | 哑铃/圆绳/宽带，大伸长（15%–55%），断后弹性回缩衰减；曲线非线性爬升骤降 | `pre_strain >= 0.15`；`local_neck_ratio >= 0.96`（均匀无颈缩，`t_necking_start=None`）；全程无出画；双轨模式导出遵守 §6.1 | 0* | 90 | 75 / 15 |
 | **A04** | `polymer_brittle_strip` | 窄平条/厚条，小变形无颈缩快断；曲线线性陡升归零 | `pre_strain < 0.04`；`neck_amplitude == 0`；`local_neck_ratio >= 0.98` | 0* | 60 | 55 / 5 |
 | **A05** | `polymer_film_grip_root` | 金属窄带（同材料三位置配对）+ 薄膜齐根（单源覆盖），断口严格落齐根/偏端/标距内 | 整个裂区坐标严守 `E3` 边界；上下夹唇全程可见 | 4 | 90 | 75 / 15 |
 | **A06** | `composite_brittle_snap` | 碳纤/玻纤无分层层合板横贯快断；曲线线性陡升垂直归零 | `free_shard_count == 0`；`debond_opening == 0`；`has_delamination == False` | 2 | 70 | 60 / 10 |
@@ -250,10 +250,10 @@ flowchart LR
 | 模块 | 目标诊断维度 | 正例源 ID | 负例源 ID（严守同材料同外观） | 源数 | 配对与覆盖说明 |
 |---|---|---|---|---:|---|
 | **M1 爆炸性断裂（三联 × 2 材料）** | 待激活槽位 `爆炸性断裂` + `脆性断裂` | `veval_v1_exp_cfrp_pos`<br>`veval_v1_exp_cfrp_pos`<br>`veval_v1_exp_cer_pos`<br>`veval_v1_exp_cer_pos` | `veval_v1_cfrp_snap_base`（同 CFRP 2 截脆断）<br>`veval_v1_exp_cfrp_broom`（同 CFRP 局部毛束）<br>`veval_v1_cer_snap_base`（同陶瓷 2 截脆断）<br>`veval_v1_exp_cer_single`（同陶瓷单裂脆断） | 6 *(A10=4, A06=1, A08=1)* | 4 组同材料反事实配对；同时贡献 2 源脆断 |
-| **M2 未夹紧 vs 断后脱夹（三联 × 2 材料）** | 待激活槽位 `未夹紧`（含曲线打滑对照）+ `断后脱夹`解耦 | `veval_v1_slip_poly_pos`<br>`veval_v1_slip_metal_pos`<br>`veval_v1_degrip_poly_pos`<br>`veval_v1_degrip_metal_pos` | `veval_v1_slip_poly_neg`（同高分子有效伸长）<br>`veval_v1_slip_metal_neg`（同金属有效伸长）<br>`veval_v1_slip_poly_pos`（同高分子断前滑移）<br>`veval_v1_slip_metal_pos`（同金属断前滑移） | 6 *(A11=4, A12=2)* | 4 组同材料解耦配对；2 条 `*_neg` 兼覆盖 A03/A13 |
-| **M3 开裂与界面分离** | `开裂` 诊断 + Head 4 `界面分离` | `veval_v1_crack_cer_pos`<br>`veval_v1_crack_metal_pos`<br>`veval_v1_delam_cfrp_pos`<br>`veval_v1_delam_gfrp_pos` | `veval_v1_crack_cer_neg`（同陶瓷表面划痕）<br>`veval_v1_crack_metal_neg`（同金属表面划痕）<br>`veval_v1_cfrp_snap_base`（**与 M1 锁同三联外观**）<br>`veval_v1_gfrp_snap_neg`（同玻纤无分层） | 8 *(A09=4, A07=2, A06=1, A08第2源 `veval_v1_cer_snap_rod`=1)* | 开裂 2 对 + 界面分离 2 对；`veval_v1_cer_snap_rod` 为陶瓷脆断单源覆盖 |
+| **M2 未夹紧 vs 断后脱夹（三联 × 2 材料）** | 待激活槽位 `未夹紧`（含曲线打滑对照 + 断后脱夹难负例解耦） | `veval_v1_slip_poly_pos`（`未夹紧=1`）<br>`veval_v1_slip_poly_pos`（`未夹紧=1`）<br>`veval_v1_slip_metal_pos`（`未夹紧=1`）<br>`veval_v1_slip_metal_pos`（`未夹紧=1`） | `veval_v1_slip_poly_neg`（同高分子有效伸长，`未夹紧=0`）<br>`veval_v1_degrip_poly_pos`（同高分子断后脱夹难负例，`未夹紧=0`）<br>`veval_v1_slip_metal_neg`（同金属有效伸长，`未夹紧=0`）<br>`veval_v1_degrip_metal_pos`（同金属断后脱夹难负例，`未夹紧=0`） | 6 *(A11=4, A12=2)* | 4 组同材料 `未夹紧` 正/负配对（专门验证不把断后脱夹误判为未夹紧）；2 条 `*_neg` 兼覆盖 A03/A13 |
+| **M3 开裂压力测试与界面分离** | Head 1 `断裂状态`防误报压力测试（A09）+ Head 4 `界面分离`（A07） | `veval_v1_delam_cfrp_pos`（`界面分离=1`）<br>`veval_v1_delam_gfrp_pos`（`界面分离=1`）<br>**A09 状态压力集**：`veval_v1_crack_cer_pos`, `veval_v1_crack_metal_pos` | `veval_v1_cfrp_snap_base`（**与 M1 锁同三联外观**，`界面分离=0`）<br>`veval_v1_gfrp_snap_neg`（同玻纤无分层，`界面分离=0`）<br>**A09 外观基线**：`veval_v1_crack_cer_neg`, `veval_v1_crack_metal_neg`（划痕） | 8 *(A09=4, A07=2, A06=1, A08第2源 `veval_v1_cer_snap_rod`=1)* | 界面分离 2 对入 `eval_pairs.json`；**A09 在当前无 `开裂` 头的 `DEC-009` 契约下不进相反真值配对分母，单列为 `crack_not_yet_fractured_stress`（验证明显裂口仍判 `未断裂`）；仅若后续 `DEC-010` 额外激活可选 `开裂` 头时才作为 `开裂` 正负配对评分** |
 | **M4 同材料三位置 + 金属脆/韧 + 视频异常** | Head 3 `断裂位置` / Head 2 `断裂模式` / Head 4 `视频异常` | **同材料金属位置**：`veval_v1_site_metal_root`, `veval_v1_site_metal_outside`<br>**同材料金属脆/韧**：`veval_v1_metal_brittle_pos`<br>**视频异常**：`veval_v1_anom_occl_key`, `veval_v1_anom_defocus_key` | **同材料金属位置对照**：`veval_v1_site_metal_gauge`（均同金属窄带同场景）<br>**同材料韧断对照**：`veval_v1_metal_ductile_neg`（同金属圆棒）<br>**异常对照**：`veval_v1_anom_clean`, `veval_v1_anom_occl_nonkey` | 10 *(A05=4, A01=1, A02=1, A14=4)* | **位置配对严格同金属窄带**（2 对：`root vs gauge`、`outside vs gauge`）；第 4 条 A05 `veval_v1_site_film_root`（高分子薄膜齐根）显式记为**单源覆盖（不与金属配对）** |
-| **ROI 退化对照（`w_200_400`）** | 中低画幅分辨率/延迟退化诊断（爆炸 / 未夹紧 / 开裂各 1 对） | `veval_v1_lowres_exp_pos`<br>`veval_v1_lowres_slip_pos`<br>`veval_v1_lowres_crack_pos` | `veval_v1_lowres_exp_neg`<br>`veval_v1_lowres_slip_neg`<br>`veval_v1_lowres_crack_neg` | **+6** *(3 对完整同材料配对)* | 独立源 ID `veval_v1_lowres_*`，物理 ROI 紧裁宽 `280–360 px` |
+| **ROI 退化对照（`w_200_400`）** | 中低画幅分辨率/延迟退化诊断（爆炸/未夹紧配对 + 开裂状态压力） | `veval_v1_lowres_exp_pos`<br>`veval_v1_lowres_slip_pos`<br>`veval_v1_lowres_crack_pos` *(状态压力)* | `veval_v1_lowres_exp_neg`<br>`veval_v1_lowres_slip_neg`<br>`veval_v1_lowres_crack_neg` *(划痕基线)* | **+6** *(爆炸/未夹紧 2 对入 `eval_pairs.json` + 开裂 2 源入低画幅压力单列)* | 独立源 ID `veval_v1_lowres_*`，物理 ROI 紧裁宽 `280–360 px`；低画幅开裂与 M3 同口径，不在无 `开裂` 头时混入正负相反配对分母 |
 
 ---
 
@@ -327,16 +327,20 @@ flowchart LR
      - `t_end >= t_frac_post`（且非关键异常遮挡）→ `"发生断裂"`；
      - 断裂窗被 `video_anomaly_spans` 遮挡且 `fracture_window_unjudgeable == True` → `"无法判断"`。
    - **`head_mode`** ∈ `("韧性断裂", "半脆半韧断裂", "脆性断裂", "无法判断")` & **`head_site`** ∈ `("标距内", "标距外非根部", "夹持根部", "无法判断")`：
+     - **权威词表映射（防位置真值静默丢失）**：上游 `metadata/<id>.json` 保留 `DESIGN.md` 6 组原词（如 `夹口根部`、`陶瓷`），但导出 `streaming_timelines.jsonl`（与 28 列 `labels.csv`）时，**强制复用 `generator/export_video_labels.py:251-259` 的映射表将 `夹口根部 → 夹持根部`、`陶瓷 → 其他(无机非)`**，确保 `authoritative_site` 严格落在下游 `SITE_LABELS` 内；
+     - **半脆半韧双轨落盘规则（消除 `DESIGN.md:77` 与 `label.md:42` 冲突）**：对「均匀伸长 + 无明显局部颈缩（`local_neck_ratio >= 0.96`）+ 快速断裂」的完整样本，上游逐源 `metadata/<id>.json` 按 `docs/DESIGN.md:77` 保留项目整片视觉判据（`单一主要破坏类别 = 半脆半韧断裂` 或按模板原设定记录）；导出下游 `streaming_timelines.jsonl` 时，严格按 `TensileAgent-Finetune/docs/label.md:42` 判定——**仅当样本显式构造了可分指的脆性与韧性双区域/双阶段证据时 `authoritative_mode` 才填 `"半脆半韧断裂"`，若仅为均匀伸长无颈缩快断则填 `"无法判断"`，且 `t_necking_start = None`（`is_pre_fracture_warning == False`）**；
      - 早期无局部颈缩（`state == "未断裂"` 且 `t_end < t_necking_start` 或 `t_necking_start is None`）→ 均为 `"无法判断"`；
      - 进入局部颈缩前兆期（`state == "未断裂"` 且 `t_necking_start is not None` 且 `t_end >= t_necking_start`，严格按 `local_neck_ratio <= 0.85` 触发，**均匀大伸长高分子 `t_necking_start = None` 绝不误触发**）→ `is_pre_fracture_warning = True`、`head_mode = "韧性断裂"`、`head_site = authoritative_site`；
-     - 发生断裂（`state == "发生断裂"`）→ `authoritative_mode` 与 `authoritative_site`（绝不把「均匀伸长+快断」自动标为 `半脆半韧断裂`）。
+     - 发生断裂（`state == "发生断裂"`）→ 映射后的 `authoritative_mode` 与 `authoritative_site`。
+   - **精确时间戳与帧 PTS 守卫（禁止 6 位向上舍入导致首帧漏判）**：`t_frac_pre`、`t_frac_post`、`t_necking_start`、`delamination_start_sec`、`unclamped_start_sec`、`explosive_start_sec` 及 `curves/<id>.csv` 中的 `time_sec` **必须直接取实际编码帧 PTS 或完整 IEEE 754 双精度 `frame_idx / fps`**（与下游 `init_timeline.py` 的 `media["timestamps"][index]` 比特级一致），严禁四舍五入至 6 位小数（例如 24 fps 下 `145/24 = 6.041666666666667`，若向上舍入为 `6.041667` 会导致第 145 帧在 `derive_streaming_target()` 中落入 `t_frac_pre < t_end < t_frac_post` 而误判为 `"无法判断"` 且晚于爆炸起点）。
    - **`head_aux` / `aux_mask`**（`["视频异常", "界面分离"]`）：
      - `视频异常`：在 12+4 采样帧中满足「最后 4 帧任一命中 `video_anomaly_spans` 或 16 帧总命中 `>= 50%`」→ `1`，否则 `0`；
      - `界面分离`：非复材 `aux_mask[1] = 0`（推理门控输出 `不适用`）；复材有 `delamination_start_sec` 时按 `int(t_end >= delamination_start_sec)` 且 `aux_mask[1] = 1`；无分层复材 `delam_label=0, delam_mask=1`。
-2. **待激活槽位真值扩展（供 `DEC-010` 正式激活 `DISABLED_SLOTS`）**：
-   - 在 `streaming_timelines.jsonl` 中同步输出精确起止时刻：`has_unclamped` / `unclamped_start_sec`、`has_explosive_fracture` / `explosive_start_sec`、`has_partial_crack` / `crack_start_sec`；
+2. **待激活槽位真值扩展与 A09 可评分边界（供 `DEC-010` 激活）**：
+   - 在 `streaming_timelines.jsonl` 中同步输出精确起止时刻（全双精度 / 编码 PTS）：`has_unclamped` / `unclamped_start_sec`、`has_explosive_fracture` / `explosive_start_sec`、`has_partial_crack` / `crack_start_sec`；
    - 当 `t_end >= unclamped_start_sec`（A11 `pos` 且 12+4 最近 4 帧命中滑移位移或同步曲线打滑平台）→ `unclamped_label = 1, unclamped_mask = 1`；A11 `neg` / 正常夹持（含 A12 断后脱夹）→ `unclamped_label = 0, unclamped_mask = 1`；
-   - 当 `t_end >= explosive_start_sec`（A10 `pos` 且 12+4 采样帧命中空中飞散碎片或台面残骸）→ `explosive_label = 1, explosive_mask = 1`；普通 2 截脆断/毛束反例/非爆炸源 → `explosive_label = 0, explosive_mask = 1`。
+   - 当 `t_end >= explosive_start_sec`（A10 `pos` 且 12+4 采样帧命中空中飞散碎片或台面残骸）→ `explosive_label = 1, explosive_mask = 1`；普通 2 截脆断/毛束反例/非爆炸源 → `explosive_label = 0, explosive_mask = 1`；
+   - **A09 开裂样本的可评分口径**：在仅激活 `未夹紧`/`爆炸性断裂`（无 `开裂` 分类头）的契约下，A09 `pos`（3D 裂口未贯通）单列为 **`crack_not_yet_fractured_stress` 状态诊断分母**（验证 `head_state == "未断裂"` 防误报断裂），**不计入要求正负预测相反的 `eval_pairs.json`**；仅当 `DEC-010` 明确增设可评分 `开裂` 输出位时，才启用 A09 `pos` vs `neg`（表面划痕）的开裂正负配对评分。
 3. **12+4 因果采样覆盖门禁（按变体精确区分，修补划痕负例误杀）**：
    - 对每一条源片，使用下游 `sample_streaming_frame_indices(end_frame, fps, total_k=16, recent_k=4, recent_window_sec=2.0)` 预演其标准训练/测评截点集合；
    - **正例（A10 `pos` / A11 `pos` / A09 `pos` / A07）**：目标事件截点 $t_{\text{end}}$ 的 16 帧中必须至少命中 `>= 1` 帧关键动态/残骸视觉证据（如爆炸飞散或台面残骸、可见滑移、投影 `>= 3 px` 裂口/层间开口），漏帧则调整事件时刻重采或丢弃；
@@ -392,7 +396,7 @@ BlenderTensileVideo/
   "fracture_frame_pre": 144,
   "fracture_frame_post": 145,
   "t_frac_pre": 6.0,
-  "t_frac_post": 6.041667,
+  "t_frac_post": 6.041666666666667,
   "authoritative_mode": "脆性断裂",
   "authoritative_site": "标距内",
   "is_composite": true,
@@ -407,21 +411,25 @@ BlenderTensileVideo/
   "has_unclamped": false,
   "unclamped_start_sec": null,
   "has_explosive_fracture": true,
-  "explosive_start_sec": 6.041667,
+  "explosive_start_sec": 6.041666666666667,
   "has_partial_crack": false,
   "crack_start_sec": null,
   "curve_path": "curves/vtrain_v1_A10_0042.csv",
-  "eval_sample_t_ends": [4.0, 6.8, 8.5]
+  "eval_sample_t_ends": [6.0, 6.041666666666667, 8.5]
 }
 ```
-> **CI 机械校验**：离线单测须直接将上述示例及全部 14 族样例送入与下游 `derive_streaming_target()` 同口径的校验函数，断言 `head_state ∈ STATE_LABELS`、`head_mode ∈ MODE_LABELS`、`head_site ∈ SITE_LABELS`、`len(head_aux) == len(aux_mask) == 2`，以及 `A03` 均匀拉伸 `is_pre_fracture_warning == False`、`A01` 局部颈缩期 `is_pre_fracture_warning == True`、`A10 pos` 激活槽位 `explosive_label == 1`。
+> **CI 机械校验**：离线单测须直接将上述示例及关键模板族样例送入与下游 `derive_streaming_target()` 同口径的校验函数，精确断言：
+> 1. **首帧边界精度**：在 24 fps 下直接取第 144 帧（`144/24`）与事件首帧第 145 帧（`145/24`），分别严格断言 `head_state == "未断裂"` 与 `head_state == "发生断裂"`，且第 145 帧满足 `t_end >= explosive_start_sec`（`explosive_label == 1`）；
+> 2. **位置映射精确值**：对 M4 的 `root`（上游 `夹口根部`→映射 `夹持根部`）、`outside`（`标距外非根部`）、`gauge`（`标距内`）三个源分别断言精确 `head_site` 值，杜绝静默退化为 `"无法判断"`；
+> 3. **双轨模式与预警解耦**：用一个「均匀伸长无颈缩快断」实例同时断言上游 `metadata` 整片判据、下游 `authoritative_mode == "无法判断"` 与 `is_pre_fracture_warning == False`，另用 A01 局部颈缩期断言 `is_pre_fracture_warning == True`；
+> 4. **配对可评分守卫**：对 `eval_pairs.json` 每条配对断言其 `target_head` 确有对应模型输出头/已激活槽位、同材料同外形配置一致，且 `pos` 与 `neg` 在 `eval_t_end_sec` 下的目标真值严格不等。
 
-2. **`datasets/<version>/curves/<id>.csv`（同步归一化载荷-位移曲线，与视频帧 1:1 对齐）**：
+2. **`datasets/<version>/curves/<id>.csv`（同步归一化载荷-位移曲线，与视频帧 1:1 对齐，时间列保留全精度 `frame_idx / fps` 或编码帧 PTS）**：
 ```csv
 frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
-0,0.000000,0.000000,0.000000,0.000000,idle
-144,6.000000,0.042100,0.011000,0.998500,peak_elastic
-145,6.041667,0.042392,0.000000,0.000000,explosive_drop
+0,0.0,0.000000,0.000000,0.000000,idle
+144,6.0,0.042100,0.011000,0.998500,peak_elastic
+145,6.041666666666667,0.042392,0.000000,0.000000,explosive_drop
 ```
 
 3. **`datasets/eval-virtual-v1/eval_pairs.json`（同材料同外形反事实配对表，绑定共同观测截点 `eval_t_end_sec`）**：
@@ -448,12 +456,12 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 
 ## §8 分阶段 PR 实施路线图、单源验通门禁与并发保护
 
-每阶段严格按本仓 `AGENTS.md` 执行（独立 worktree + `work/*` 分支 + PR 门禁，**写 `datasets/` 前先跑 `gh pr list --state open` 探针并按 §一.4 开 Draft PR 占坑与建 `docs/changes/` 变更单**）：
+每阶段严格按本仓 `AGENTS.md` 执行（独立 worktree + `work/*` 分支 + PR 门禁，**写 `datasets/` 前先跑 `gh pr list --state open` 探针并按 §一.4 开 Draft PR 占坑与建 `docs/changes/` 变更单**）。**前置顺序闸门（对齐下游 `DEC-009` 第 38 行）**：Phase 1 纯代码底座与静态门禁可先行推进；在 **Phase 2 启动首次实际产片渲染前，须先核对下游 `TensileAgent-Finetune` 已归档的「纯真实 Fold 0 流式基线跑通记录」**（已有记录可直接引用放行；若尚未跑通而确需提前产片，须先经用户批准修订下游 `DEC-009` 先后顺序再启动批量渲染）：
 
 | 阶段 | 建议分支 / PR | 核心交付物 | 实测闸门与通过标准 |
 |---|---|---|---|
-| **Phase 1：底座、CI 与防泄漏框架** | `work/pipeline-foundation` | `pytest.ini`、`.github/workflows/pr-checks.yml`、`pipeline/{schema,gates,export}/`、`pipeline/assets/` 离散色板表 + `tests/test_pipeline_schema_and_isolation.py` | 离线 `pytest` 全绿（6 轴防泄漏、AST 零跨池 import、CIELAB 全矩阵 `ΔE >= 15.0`、`SourceTimeline` + 四头真值派生校验、Eval 30+6 算术与同材料配对校验） |
-| **Phase 2：单源全链跑通 + 测评批 `eval-virtual-v1`** | `work/eval-virtual-v1` | `pipeline/{assets/eval_assets,engines/blender_eval}/` → **① 单源全链探针**：先用 1 条 12s 源片跑通 MP4 + 逐源 `metadata/<id>.json` + `curves/<id>.csv` + `streaming_timelines.jsonl` 并在下游 `derive_labels.py`/`sampler.py` 验通；② 出 6 条（3 对）先导片采集真实 `render_seconds` 并核验 Blender 5.2 `NodeGroupOutput` 失焦；③ 通过后出齐 36 源并按 §一.4 占坑打包 `datasets/eval-virtual-v1/` | 首帧 `SSIM >= 0.99`、断后峰值 ROI 差异过线、全部物理/解码/曲线同步/12+4 落地门禁通过、**用户逐源验收 36 源与 4×4 拼图** |
+| **Phase 1：底座、CI 与防泄漏框架** | `work/pipeline-foundation` | `pytest.ini`、`.github/workflows/pr-checks.yml`、`pipeline/{schema,gates,export}/`、`pipeline/assets/` 离散色板表 + `tests/test_pipeline_schema_and_isolation.py` | 离线 `pytest` 全绿（6 轴防泄漏、AST 零跨池 import、CIELAB 全矩阵 `ΔE >= 15.0`、位置映射与双精度首帧边界、`SourceTimeline` 四头与双轨模式校验、配对可评分与同材料断言） |
+| **Phase 2：前置核验 + 单源跑通 + 测评批 `eval-virtual-v1`** | `work/eval-virtual-v1` | `pipeline/{assets/eval_assets,engines/blender_eval}/` → **① 下游基线前置核验**：核对下游纯真实 Fold 0 流式跑通记录（或获批修订 `DEC-009` 顺序）；**② 单源全链探针**：先用 1 条 12s 源片跑通 MP4 + 逐源 `metadata/<id>.json` + `curves/<id>.csv` + `streaming_timelines.jsonl` 并在下游 `derive_labels.py`/`sampler.py` 验通；③ 出 6 条（3 对）先导片采集真实 `render_seconds` 并核验 Blender 5.2 `NodeGroupOutput` 失焦；④ 通过后出齐 36 源并按 §一.4 占坑打包 `datasets/eval-virtual-v1/` | 首帧 `SSIM >= 0.99`、断后峰值 ROI 差异过线、全部物理/解码/曲线同步/12+4 落地门禁通过、**用户逐源验收 36 源与 4×4 拼图** |
 | **Phase 3：千条训练批 14 族首例放行** | `work/train-aug-pilots` | `pipeline/{assets/train_assets,engines/{fast_raster,blender_train,postprocess}}/` → 14 个模板族首例（14 源，含 `BLENDER_WORKBENCH` 刚体爆炸实测 `render_seconds`）输出至 `review/train-aug-v1-pilot/`（自动写 `.review-queue-ignore`） | 实测光栅器与 Workbench 单条耗时校准 Phase 4 排期；**用户逐族放行 14 个首例的画面、同步曲线、物理 ROI 裁幅与时间轴真值** |
 | **Phase 4：千条训练批满编生产与盲抽** | `work/train-aug-v1` | 按 `train_plan.json` 批量产出 1,080 长源（860 光栅多核流式直出 + 220 Workbench 分批 `--resume` 过夜跑）+ 逐源 `metadata/` + 同步 `curves/` + `streaming_timelines.jsonl` + 60–100 源分层盲抽 → 按 §一.4 占坑打包 `datasets/train-aug-v1/` | 自动门禁全绿（按变体分支不误杀负例，不达标者重采补齐）；**5%–10% 分层盲抽任一族错误率 `<= 2%`**；支持从交付包直接复核任意单条配置与标签依据 |
 | **Phase 5：下游 `DEC-010` 接入与流式消融** | 下游仓分仓 PR | 在 `TensileAgent-Finetune` 落盘 `DEC-010` + 完成 §9 的 4 项增量 PR → 接入 `eval-virtual-v1` 并行诊断与 `train-aug-v1` 流式四头混合训练消融 | 真实 Fold 0 流式验证集指标 + `eval-virtual-v1` 同截点反事实配对一致率（含激活后的 `未夹紧`/`爆炸性断裂` 槽位）并列汇报 |
@@ -466,7 +474,7 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 
 1. **治理决策 `docs/decisions/0010-virtual-streaming-eval-and-aug.md`（`DEC-010`，避开已占用的 `DEC-009`）**：
    - 正式确立 `eval-virtual-v1`（独立并行流式诊断轨，永久禁训）与 `train-aug-v1`（可控比例流式训练增广轨）的双轨使用边界；
-   - 定义从 `tensile-jev-4head/1` 升级激活 `DISABLED_SLOTS`（`未夹紧` / `爆炸性断裂`）与同步曲线融合头的版本化契约（如 `tensile-jev-4head/2` 或新增异常头）。
+   - 定义从 `tensile-jev-4head/1` 升级激活 `DISABLED_SLOTS`（`未夹紧` / `爆炸性断裂`；若需把 A09 纳入正负开裂评分则一并声明可选 `开裂` 辅助位，否则 A09 仅作 Head 1 `crack_not_yet_fractured_stress` 单列诊断）与同步曲线融合头的版本化契约（如 `tensile-jev-4head/2`）。
 2. **两阶段导入封签脚本**：上游 `BlenderTensileVideo` 干净提交后，实体 `rsync` 复制 `videos/`、`labels.csv`、`streaming_timelines.jsonl`、`curves/` 及 `eval_pairs.json`（Eval 批）至 `data/virtual/<version>/`，读取上游 `git_head`、`working_tree_dirty == false` 与上游 `manifest_sha256` 合并封签 `data/virtual/<version>/manifest.json`（并在扩展校验中核对 `streaming_timelines.jsonl` 与 `curves/` 哈希）。
 3. **扩展 `script/streaming_data/` 支持虚拟源时间轴加载与隔离守卫**：
    - 新增虚拟源加载入口，直接读取 `data/virtual/{eval-virtual-v1,train-aug-v1}/streaming_timelines.jsonl` 与 `curves/*.csv`，复用 `sample_streaming_frame_indices()`（12+4 因果采样）与 `derive_streaming_target()`；
@@ -488,7 +496,7 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 4. **绝不生成 `W × H > 865,000 px` 或整图缩扁的低画幅视频**：`w_200_400` / `w_le_200` 必须经 2D 试样投影包围盒物理 ROI 紧裁。
 5. **绝不调用 `bpy.ops.object.cell_fracture` 或 `scene.node_tree`**：无头 Bullet Rigid Body 必须逐帧步进或 `ptcache.bake_all`；Blender 5.2 合成器须使用 `CompositorNodeTree` + `NodeGroupOutput` 显式 Image 输出插槽。
 6. **必须保留逐源 `metadata/<id>.json` 与同步 `curves/<id>.csv`，绝不把临时 PNG 或逐帧顶点日志塞进 Git**：遵循 `docs/DESIGN.md:83-84` 逐源绑定 `metadata_path`/`metadata_sha256`，且绝不在上游伪造含自身 `git_head` 的下游自指清单。
-7. **绝不跳过单源验通、首例人审或盲抽门禁**：Phase 2 必先单源跑通下游 `derive_labels.py`/`sampler.py` 并实测 12s `render_seconds`；Phase 3 必先让用户放行 14 个模板族首例；Phase 4 盲抽任一族错误率 `> 2%` 必须返工。
+7. **绝不跳过前置基线核验、单源验通、首例人审或盲抽门禁**：Phase 2 产片前必先核对下游纯真实 Fold 0 跑通记录（或获批修订 `DEC-009` 顺序），再单源跑通下游 `derive_labels.py`/`sampler.py` 并实测 12s `render_seconds`；Phase 3 必先让用户放行 14 个模板族首例；Phase 4 盲抽任一族错误率 `> 2%` 必须返工。
 8. **严格遵守 `AGENTS.md` Git 协作规程**：独立 worktree + `work/*` 分支 + 提交说明含“以上commit由ai生成。” + 改 `datasets/` 前先开 Draft PR 占坑 + 绝不 push 或本地合并 `main`。
 
 ### 10.2 每个 Phase 必跑验收命令
