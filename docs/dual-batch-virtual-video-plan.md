@@ -34,7 +34,7 @@
 2. **本机实测硬件与磁盘治理**（2026-12-09 实测）：
    - 生产主机：Apple M4（10 核 CPU、24 GB 统一内存、可用磁盘 **203 GiB**），Blender 路径 `/Applications/Blender.app/Contents/MacOS/Blender`（**Blender 5.2.1 LTS**，内置 Python 3.13 + NumPy 2.3.4），已装 Clang、`ffmpeg`/`ffprobe`。
    - 体积与流式编码红线：`eval-virtual-v1`（36 源）预计 **35–60 MB**，`train-aug-v1`（1,080 源）预计 **1.2–2.0 GB**（所有 `*.mp4` 由 `.gitignore` 排除出 Git）。高速光栅器必须用 `ffmpeg stdin rawvideo` 管道流式直出（零临时 PNG）；Blender 管线必须逐条执行「渲染 → 门禁核验 → 编码 → 立即删除临时 PNG 帧（仅留 8f/16f 接触表与遥测摘要）」滚动清理，峰值临时盘占用 `< 2 GB`。
-   - **Git 仓库瘦身边界**：`datasets/train-aug-v1/` 中入 Git 的仅含 `labels.csv`（1,080 行）、上游源清单 `manifest.json`、紧凑事件摘要 `telemetry_summary.jsonl`（1,080 行约 500 KB）与配置索引 `metadata_index.jsonl`；逐帧 39 万行详细遥测放 `_work/`（已 `.gitignore`），不入 Git、不留脏文件。
+   - **Git 仓库瘦身边界**：`datasets/train-aug-v1/` 中入 Git 的仅含 `labels.csv`（1,080 行）、上游源清单 `manifest.json`、窗口级遥测与派生标签清单 `telemetry_summary.jsonl`（1,080 行约 1.5–2.0 MB，含每源关键度量与每个预规划切片窗口的起止帧、采样帧校验与独立 11 叶字段标签）与配置索引 `metadata_index.jsonl`；逐帧 39 万行详细遥测放 `_work/`（已 `.gitignore`），不入 Git、不留脏文件。
 3. **下游单帧像素与两阶段封签红线**：
    - `TensileAgent-Finetune` `video/16f` 在 RTX 4090 上强制单帧面积 **`W × H <= 865,000 px`**（例如 `960×720=691,200`、`900×900=810,000`、`1024×576=589,824`；**禁止生成 `1280×720=921,600`**）。
    - 严格遵循两阶段清单封签：上游仅产出源清单 `datasets/<version>/manifest.json` 并干净提交 Git；下游实体 `rsync` 复制后再由导入脚本写入已提交的上游 `git_head`、`working_tree_dirty == false` 与 `upstream.manifest_sha256` 合并生成 `tensile-virtual-dataset/1`，避免自指哈希死锁。
@@ -216,23 +216,23 @@ flowchart LR
 
 | 族 | 名称 | 核心几何与运动构造 | 关键自动门禁阈值（失败自动丢弃重采） | Eval 主源 (30) | Train 配额 (1,080) | Train 引擎分配（光栅 / Workbench） |
 |---|---|---|---|---:|---:|---|
-| **A01** | `metal_ductile_neck` | 圆棒/平板，先均匀伸长再局部高斯颈缩，断面锯齿/杯锥分离 | `min_area_ratio ∈ [0.35, 0.72]`；`max_grip_slip < 1e-4`；断后彻底分离 | 1 | 110 | 90 / 20 |
+| **A01** | `metal_ductile_neck` | 圆棒/平板，先均匀伸长再局部高斯颈缩，断面锯齿/杯锥分离 | `local_neck_ratio ∈ [0.35, 0.78]`（局部相对收缩）；`max_grip_slip < 1e-4`；断后彻底分离 | 1 | 110 | 95 / 15 |
 | **A02** | `metal_brittle_snap` | 圆棒/窄板，断前应变 `< 3%`，整截面 1–2 帧快速分离 | `pre_strain < 0.03`；`max_grip_slip < 1e-4`；`E8 <= 2` | 1 | 70 | 60 / 10 |
-| **A03** | `polymer_elongation_ductile` | 哑铃/圆绳/宽带，大伸长（15%–55%），断后弹性回缩衰减 | `pre_strain >= 0.15`；全程无出画；回缩单调衰减 | 0* | 90 | 75 / 15 |
-| **A04** | `polymer_brittle_strip` | 窄平条/厚条，小变形无颈缩快断 | `pre_strain < 0.04`；`neck_amplitude == 0` | 0* | 60 | 55 / 5 |
+| **A03** | `polymer_elongation_ductile` | 哑铃/圆绳/宽带，大伸长（15%–55%），断后弹性回缩衰减 | `pre_strain >= 0.15`；`local_neck_ratio >= 0.96`（均匀无颈缩）；全程无出画；回缩单调衰减 | 0* | 90 | 75 / 15 |
+| **A04** | `polymer_brittle_strip` | 窄平条/厚条，小变形无颈缩快断 | `pre_strain < 0.04`；`neck_amplitude == 0`；`local_neck_ratio >= 0.98` | 0* | 60 | 55 / 5 |
 | **A05** | `polymer_film_grip_root` | 薄膜/金属窄带，断口精确落在齐根(`0–0.05L`)、偏端(`0.10–0.22L`)或标距内(`0.35–0.65L`) | 整个裂区坐标严守 `E3` 边界；上下夹唇全程可见 | 4 | 90 | 75 / 15 |
 | **A06** | `composite_brittle_snap` | 碳纤/玻纤单层或无分层层合板，横贯快断，无分层无碎片 | `free_shard_count == 0`；`debond_opening == 0` | 2 | 70 | 60 / 10 |
-| **A07** | `composite_interface_delam` | 4–8 层显式独立厚度子网格，界面张开+外层微屈曲+主断裂 | 实测相邻层净距 `> 0`；零穿模；层间投影开口 `>= 3 px` | 2 | 90 | 70 / 20 |
+| **A07** | `composite_interface_delam` | 4–8 层显式独立厚度子网格，界面张开+外层微屈曲+主断裂 | 实测相邻层净距 `> 0`；零穿模；层间投影开口 `>= 3 px` | 2 | 90 | 75 / 15 |
 | **A08** | `ceramic_brittle_snap` | 氧化铝/氮化硅/微晶玻璃，极小变形（`< 1.5%`）脆断 | `pre_strain < 0.015`；断面清晰可见正间隙 | 2 | 60 | 55 / 5 |
-| **A09** | `partial_crack_connected` | 陶瓷扁条/缺口金属板，单或双侧 3D 裂口向中推进保留中央桥（反例：表面划痕开口 `=0`） | 连通态全程连通分量 `== 1`；正例投影裂口宽 `>= 3 px`；桥宽比 `[0.18, 0.40]` | 4 | 90 | 70 / 20 |
-| **A10** | `explosive_fragmentation` | CFRP 扁条 / 陶瓷玻璃圆棒，3D Voronoi 15–35 凸多面体 + Bullet RB 落台（反例：2 截快断 / 局部毛束） | 体积守恒误差 `< 1%`；事件后 `[+2,+15]` 帧视野内运动碎片体积 `>= 60%`；末态悬浮碎片 `== 0` | 4 | 100 | 20*(简化弹道)* / 80*(Bullet RB)* |
-| **A11** | `unclamped_slip_pullout` | 高分子带/金属板带夹口参考刻度，上夹具与试样解耦滑移或完整脱出（反例：有效夹持伸长） | 终态相对滑移 `>= 0.35 * embed`；标距应变 `< 0.02`；试样单连通 | 4 | 90 | 70 / 20 |
+| **A09** | `partial_crack_connected` | 陶瓷扁条/缺口金属板，单或双侧 3D 裂口向中推进保留中央桥（反例：表面划痕开口 `=0`） | **按变体分支**：`pos` 全程单连通 + 投影裂口宽 `>= 3 px` + 桥宽比 `[0.18, 0.40]`；`neg`(划痕) 全程单连通 + 裂口开口 `== 0` + 桥宽比 `== 1.0` | 4 | 90 | 75 / 15 |
+| **A10** | `explosive_fragmentation` | CFRP 扁条 / 陶瓷玻璃圆棒，3D Voronoi 15–35 凸多面体 + Bullet RB 落台（反例：2 截快断 / 局部毛束） | **按变体分支**：`pos`(爆炸) `free_shard_count ∈ [15, 35]`、体积误差 `< 1%`、事件后 `[+2,+15]` 帧视野内运动碎片体积 `>= 60%`、末态悬浮 `== 0`；`neg`(局部毛束/单裂反例) `free_shard_count == 0` 且通过对应断口/毛束几何检查 | 4 | 100 | 20*(简化弹道)* / 80*(Bullet RB)* |
+| **A11** | `unclamped_slip_pullout` | 高分子带/金属板带夹口参考刻度，上夹具与试样解耦滑移或完整脱出（反例：有效夹持伸长） | **按变体分支**：`pos`(未夹紧) 终态相对滑移 `>= 0.35 * embed`、标距应变 `< 0.02`、单连通；`neg`(有效夹持伸长反例) `max_grip_slip < 1e-4`、`pre_strain >= 0.12`、`local_neck_ratio >= 0.96`、单连通 | 4 | 90 | 75 / 15 |
 | **A12** | `post_fracture_degrip` | 高分子带/金属板，断前 100% 锁定夹持并明显受载，断裂后 2–8 帧残段滑脱 | 断前 `max_grip_slip < 1e-4` 且 `pre_strain >= 0.05`；断后残段位移脱离夹唇 | 2 | 60 | 50 / 10 |
-| **A13** | `intact_load_hold` | 金属颈缩停载 / 高分子伸长停载，全程未断裂 | 全程单连通分量 `== 1`；无裂口、无滑移 | 0* | 50 | 45 / 5 |
-| **A14** | `video_anomaly_control` | 关键区 3D 遮挡 / 5.x Compositor 重度失焦 / 出画（正例）vs 干净 / 同面积非关键遮挡（反例） | 关键遮挡覆盖目标区 `>= 65%`；非关键遮挡覆盖目标区 `== 0%` | 4 | 50 | 45 / 5 |
+| **A13** | `intact_load_hold` | 金属颈缩停载 / 高分子伸长停载，全程未断裂 | 全程单连通分量 `== 1`；无裂口、无滑移；高分子停载额外校验 `local_neck_ratio >= 0.96` | 0* | 50 | 45 / 5 |
+| **A14** | `video_anomaly_control` | 关键区 3D 遮挡 / 5.x Compositor 重度失焦 / 出画（正例）vs 干净 / 同面积非关键遮挡（反例） | **按变体分支**：`pos`(关键异常) 目标区遮挡 `>= 65%` 或 `defocus_radius >= 12 px`；`neg`(干净/非关键) 目标区遮挡 `== 0%` 且 `defocus_radius == 0` | 4 | 50 | 45 / 5 |
 | **合计** | — | — | — | **30** *(+6 ROI = 36)* | **1,080** | **860 (79.6%) / 220 (20.4%)** |
 
-> *说明：A03/A13 在 Eval 中由 A11 的「有效夹持纯伸长无断裂反例」间接覆盖，在 `eval_plan.json` 中显式写入 `secondary_coverage_archetypes: ["A03", "A13"]`，防自动配额检查误报缺失。*
+> *说明：① `local_neck_ratio` 定义为同一帧内标距最小完整截面积与标距非颈缩参考截面积之比（$A_{\min} / A_{\text{gauge\_ref}}$），用于严格区分「局部颈缩」与「均匀大伸长引起的整体截面积等比缩小」；② A09/A10/A11/A14 全部门禁均按配置字段 `variant ∈ {"pos", "neg"}` 分支执行，确保反事实负例不会被正例门禁误杀；③ A03/A13 在 Eval 中由 A11 的「有效夹持纯伸长无断裂反例」间接覆盖，在 `eval_plan.json` 中显式写入 `secondary_coverage_archetypes: ["A03", "A13"]`，防自动配额检查误报缺失。*
 
 ### 3.2 `eval-virtual-v1` 36 条源片精确反事实配对清册（直接对应 `eval_pairs.json`）
 
@@ -320,12 +320,14 @@ flowchart LR
 
 ### 6.1 确定性派生硬规则（必须以纯函数实现并 100% 通过 `score.extract()` 零冲突校验）
 
-对于 `train-aug-v1` 的任意一个下游切窗 `[f_start, f_end)`（给定该源片的模板族 `arch`、参数配置、逐帧物理遥测与 16f/8f 落地帧集合 $S_K$）：
+对于 `train-aug-v1` 的任意一个预规划下游切窗 `[f_start, f_end)`（给定该源片的模板族 `arch`、参数配置、该窗内实测物理遥测与 16f/8f 落地帧集合 $S_K$），**逐窗独立计算并落盘**（绝不让同源的多个 `pre` 或 `post` 窗共享单一 `role` 级标签）：
+
+> **颈缩与均匀伸长解耦红线（对齐 `docs/DESIGN.md §2.1` 与 `docs/label.md §7`）**：在体积守恒近似下，均匀大伸长（如 A03 工程应变 $\varepsilon=0.25$）也会令整体截面积比 $A_{\min}/A_0 = 1/1.25 = 0.80$ 下降。因此 `断裂现象.颈缩` **严禁使用绝对面积比 $A_{\min}/A_0$ 判定**，必须统一使用**局部相对收缩比 `local_neck_ratio` $= A_{\min} / A_{\text{gauge\_ref}}$**（同一帧内标距最小完整截面相对标距非颈缩参考截面之比，叠加 `D3 == 局部集中`）：仅当窗内 `local_neck_ratio <= 0.85` 才标 `颈缩=是`；`local_neck_ratio >= 0.96`（含全部均匀拉伸高分子）标 `颈缩=否`；临界区 `(0.85, 0.96)` 标 `无法判断`。
 
 | 窗口角色 | 适用条件 | `断裂状态` | `断裂模式` | `断裂位置` | `异常情况`（未夹紧 / 视频异常 / 爆炸性断裂） | `断裂现象`（伸长 / 颈缩 / 开裂 / 界面分离 / 断后脱夹） |
 |---|---|---|---|---|---|---|
-| **`pre`** | `f_end <= first_crack_frame` 且无关键遮挡 | `未断裂` | 强制 `无法判断`（仅若该窗内已见明显颈缩达标且确属 A01 可按 `docs/label.md:45` 或保守统一填 `无法判断`——**本方案为防噪声统一保守填 `无法判断`**） | `无法判断` | `否` / 按 J8 实测(`否`) / `否`（未断裂与爆炸互斥） | `伸长`=`是`(若窗内 $\Delta\varepsilon \ge 0.06$) / `否`($\le 0.015$) / `无法判断`(临界)；`颈缩`=`是`(若最小面积比 $\le 0.85$) / `否`($\ge 0.96$) / `无法判断`；`开裂`=`否`；`界面分离`=`否`；`断后脱夹`=`否` |
-| **`fracture`** | 窗内同时包含 `before_frame` 与 `after_frame` 且 $S_K$ 命中关键事件 | `发生断裂` | **严守 `docs/label.md:50` 证据门槛 2**：<br>• A01(韧断)：窗内可见颈缩($\le 0.85$)→`韧性断裂`，否则`无法判断`；<br>• A02/A04/A06/A08/A10(脆断)：仅当断前可见受载段 `>= 1.2 s` 且全程无明显塑性变形→`脆性断裂`，**短窗无断前对比则强制 `无法判断`**；<br>• A03/A05/A07/A12：按窗内实测颈缩/变形证据定，**绝不把「均匀伸长+快断」自动标成 `半脆半韧断裂`** | 仅当双夹口在窗内均可见时按 `E3` 填 `夹持根部`/`标距外非根部`/`标距内`；任一夹口出画或被遮挡则 `无法判断` | `未夹紧`=`否`(正常夹持)；`视频异常`=`否`(常规窗)；`爆炸性断裂`=`是`(仅 A10 且 $S_K$ 命中碎片飞散或台面残骸) / `否`(非 A10 且断口清晰) | `伸长`/`颈缩` 按窗内断前实测阈值三值判定；`开裂`=`是`(若存在可见跨帧裂纹扩展且投影 $\ge 3\text{ px}$ 或 A09 渐进全断) / `否`(无可见渐进裂纹且清晰)；`界面分离`=`是`(仅 A07 且投影开口 $\ge 3\text{ px}$)/`否`；`断后脱夹`=`是`(仅 A12 且 $S_K$ 命中残段脱夹)/`否` |
+| **`pre`** | `f_end <= first_crack_frame` 且无关键遮挡 | `未断裂` | 强制 `无法判断`（仅若该窗内已见明显局部颈缩达标且确属 A01 可按 `docs/label.md:45` 或保守统一填 `无法判断`——**本方案为防噪声统一保守填 `无法判断`**） | `无法判断` | `否` / 按 J8 实测(`否`) / `否`（未断裂与爆炸互斥） | `伸长`=`是`(若窗内 $\Delta\varepsilon \ge 0.06$) / `否`($\le 0.015$) / `无法判断`(临界)；`颈缩`=`是`(若窗内 **`local_neck_ratio <= 0.85`** 且 `D3==局部集中`) / `否`(`>= 0.96`) / `无法判断`；`开裂`=`否`；`界面分离`=`否`；`断后脱夹`=`否` |
+| **`fracture`** | 窗内同时包含 `before_frame` 与 `after_frame` 且 $S_K$ 命中关键事件 | `发生断裂` | **严守 `docs/label.md:50` 证据门槛 2**：<br>• A01(韧断)：窗内可见局部颈缩(`local_neck_ratio <= 0.85`)→`韧性断裂`，否则`无法判断`；<br>• A02/A04/A06/A08/A10(脆断)：仅当断前可见受载段 `>= 1.2 s` 且全程无明显塑性变形→`脆性断裂`，**短窗无断前对比则强制 `无法判断`**；<br>• A03/A05/A07/A12：按窗内实测伸长/局部颈缩证据定，**绝不把「均匀伸长+快断」自动标成 `半脆半韧断裂`** | 仅当双夹口在窗内均可见时按 `E3` 填 `夹持根部`/`标距外非根部`/`标距内`；任一夹口出画或被遮挡则 `无法判断` | `未夹紧`=`否`(正常夹持)；`视频异常`=`否`(常规窗)；`爆炸性断裂`=`是`(仅 A10 `pos` 且 $S_K$ 命中碎片飞散或台面残骸) / `否`(非爆炸且断口清晰) | `伸长` 按窗内断前 $\Delta\varepsilon$ 三值判定；`颈缩` 按 **`local_neck_ratio`**（`<=0.85`/`>=0.96`）三值判定；`开裂`=`是`(若存在可见跨帧裂纹扩展且投影 $\ge 3\text{ px}$ 或 A09 渐进全断) / `否`(无可见渐进裂纹且清晰)；`界面分离`=`是`(仅 A07 且投影开口 $\ge 3\text{ px}$)/`否`；`断后脱夹`=`是`(仅 A12 且 $S_K$ 命中残段脱夹)/`否` |
 | **`post`** | `f_start > after_frame` | `已断裂` | **严守 `docs/label.md:77` 诚实度**：纯断后切片看不见断前形变过程，强制 **`无法判断`**（绝不把整片模式硬抄给 `post` 窗） | 双夹口与断口残端均清晰可见时按 `E3` 填；若残段已脱夹/回弹丢失位置参照则 `无法判断` | **`未夹紧`=`无法判断`**（纯断后无断前夹持证据，**禁默认填 `否`**）；`视频异常`=`否`；`爆炸性断裂`=`是`(仅 A10 且台面崩散残骸在窗内清晰可见) / `否`(普通 2 截干净残端清晰可见) / `无法判断` | **`伸长`=`无法判断`**、**`颈缩`=`无法判断`**（除非残端清晰保留可见颈缩锥且满足阈值，保守统一 `无法判断`）；`开裂`=`无法判断`（若非可见残余分支裂纹）；`界面分离`=`是`(A07 断后分层残端仍清晰张开)/`否`；`断后脱夹`=`是`(A12 脱夹形态清晰)/`否` |
 | **`no_fracture`** | 全程未失贯通（A09 未全断开裂 / A13 停载） | `未断裂` | `无法判断` | `无法判断` | `否` / `否` / `否` | `伸长`/`颈缩` 按实测阈值三值；`开裂`=`是`(仅 A09 且投影裂口 $\ge 3\text{ px}$，若 `w_le_200` 下 `< 1.5 px` 转 `无法判断`) / `否`(A13)；`界面分离`=`否`；`断后脱夹`=`否` |
 | **`unclamped`** | A11 未夹紧滑移/脱出 | `未断裂`（若设计为纯滑脱未断） | `无法判断` | `无法判断` | **`未夹紧`=`是`**（前提：$S_K$ 至少 2 帧能清晰看出相对滑移位移） / `否` / `否` | `伸长`=`否`(标距应变 `< 0.02` 且刻度清楚)；`颈缩`=`否`；`开裂`=`否`；`界面分离`=`否`；**`断后脱夹`=`否`**（未断裂绝不标断后脱夹） |
@@ -382,11 +384,12 @@ BlenderTensileVideo/
 ]
 ```
 
-2. **`datasets/train-aug-v1/telemetry_summary.jsonl`（每条源片 1 行紧凑摘要，1,080 行约 500 KB）**：
+2. **`datasets/train-aug-v1/telemetry_summary.jsonl`（每条源片 1 行，携带按边界绑定的 `planned_windows` 列表，1,080 行约 1.5–2.0 MB；随包移交下游并写入上游清单 SHA-256）**：
 ```json
 {
   "id": "vtrain_v1_A10_0042",
   "archetype": "A10",
+  "variant": "pos",
   "render_engine": "BLENDER_WORKBENCH",
   "seed": 100042010,
   "width": 320,
@@ -401,6 +404,7 @@ BlenderTensileVideo/
   "metrics": {
     "pre_gauge_strain": 0.011,
     "min_area_ratio": 0.985,
+    "local_neck_ratio": 0.996,
     "max_grip_slip": 0.0,
     "volume_error_pct": 0.14,
     "post_window_visible_moving_vol_pct": 88.4,
@@ -408,11 +412,35 @@ BlenderTensileVideo/
     "min_crack_px_width": null,
     "key_occlusion_ratio": 0.0
   },
-  "derived_window_labels": {
-    "pre": {"断裂状态": "未断裂", "断裂模式": "无法判断", "...": "..."},
-    "fracture": {"断裂状态": "发生断裂", "异常情况.爆炸性断裂": "是", "...": "..."},
-    "post": {"断裂状态": "已断裂", "断裂模式": "无法判断", "异常情况.爆炸性断裂": "是", "...": "..."}
-  }
+  "planned_windows": [
+    {
+      "window_id": "vtrain_v1_A10_0042__pre_01",
+      "role": "pre",
+      "start_frame": 0,
+      "end_frame": 96,
+      "window_metrics": {"delta_strain": 0.006, "local_neck_ratio": 0.998},
+      "sampling_coverage_ok": {"8f": true, "16f": true},
+      "labels": {"断裂状态": "未断裂", "断裂模式": "无法判断", "断裂位置": "无法判断", "异常情况.未夹紧": "否", "异常情况.视频异常": "否", "异常情况.爆炸性断裂": "否", "断裂现象.伸长": "否", "断裂现象.颈缩": "否", "断裂现象.开裂": "否", "断裂现象.界面分离": "否", "断裂现象.断后脱夹": "否"}
+    },
+    {
+      "window_id": "vtrain_v1_A10_0042__fracture_01",
+      "role": "fracture",
+      "start_frame": 96,
+      "end_frame": 192,
+      "window_metrics": {"pre_load_visible_s": 2.0, "delta_strain": 0.011, "local_neck_ratio": 0.996},
+      "sampling_coverage_ok": {"8f": true, "16f": true},
+      "labels": {"断裂状态": "发生断裂", "断裂模式": "脆性断裂", "断裂位置": "标距内", "异常情况.未夹紧": "否", "异常情况.视频异常": "否", "异常情况.爆炸性断裂": "是", "断裂现象.伸长": "否", "断裂现象.颈缩": "否", "断裂现象.开裂": "否", "断裂现象.界面分离": "否", "断裂现象.断后脱夹": "否"}
+    },
+    {
+      "window_id": "vtrain_v1_A10_0042__post_01",
+      "role": "post",
+      "start_frame": 192,
+      "end_frame": 312,
+      "window_metrics": {"visible_debris_on_tray": true},
+      "sampling_coverage_ok": {"8f": true, "16f": true},
+      "labels": {"断裂状态": "已断裂", "断裂模式": "无法判断", "断裂位置": "标距内", "异常情况.未夹紧": "无法判断", "异常情况.视频异常": "否", "异常情况.爆炸性断裂": "是", "断裂现象.伸长": "无法判断", "断裂现象.颈缩": "无法判断", "断裂现象.开裂": "无法判断", "断裂现象.界面分离": "否", "断裂现象.断后脱夹": "否"}
+    }
+  ]
 }
 ```
 
@@ -442,12 +470,12 @@ BlenderTensileVideo/
 经核对下游主线源码，`TensileAgent-Finetune` **已落地** `virtual.py --mode event-anchor`、`server.py --domain virtual`、`manifest_convert.py --source-type virtual`、`frames.py --profile virtual-eval-v1`、`freeze_virtual_subset.py`（8f）、`exclusions.py`（已拦截 `veval_*`）与 `score.py` `counterfactual_pairs`。因此下游仓仅需以下 **5 项精确增量**：
 
 1. **治理前置 `docs/decisions/0009-virtual-dual-track.md`**：正式批准 `eval-virtual-v1`（独立并行诊断轨）与 `train-aug-v1`（可控比例 SFT 增广轨）双轨边界，重申不触碰 `eval-test-v1`、不与真实主榜合算总分。
-2. **两阶段导入封签脚本**：上游 `BlenderTensileVideo` 干净提交后，实体 `rsync` 复制 `videos/` 与 `labels.csv` 至 `data/virtual/<version>/`，读取上游 `git_head`、`working_tree_dirty == false` 与上游 `manifest_sha256` 合并生成 `data/virtual/<version>/manifest.json`（`tensile-virtual-dataset/1`），并通过 `python3 script/checks/virtual_dataset.py --all`。
+2. **两阶段导入封签脚本**：上游 `BlenderTensileVideo` 干净提交后，实体 `rsync` 复制 `videos/`、`labels.csv` **以及随包元数据（Eval 批复制 `eval_pairs.json`，Train 批复制窗口级 `telemetry_summary.jsonl`）** 至 `data/virtual/<version>/`（并在清单登记对应 SHA-256），读取上游 `git_head`、`working_tree_dirty == false` 与上游 `manifest_sha256` 合并生成 `data/virtual/<version>/manifest.json`（`tensile-virtual-dataset/1`），并通过 `python3 script/checks/virtual_dataset.py --all`。
 3. **扩展 `script/subvideo_generation/virtual.py` 两处能力**：
    - 在 `plan_event_windows()` 中为 `state == "无法判断"` 或 `视频异常 == "是"` 增加 `coverage` 3–5 秒窗口分支（承接 Eval A14 关键遮挡/重度失焦源片，避免抛 `VirtualError("no usable 3–5 second event window")`）；
-   - 新增独立训练切片模式 `--mode train-multiwindow`（显式放行 `vtrain_*`、允许在 10–18 秒长源内对 `pre`/`post`/`no_fracture` 切多个非重叠 3–5 秒窗口以稳定产出 3,200–3,800 切片、与 `veval_*` 评估模式物理隔离）。
+   - 新增独立训练切片模式 `--mode train-multiwindow`（显式放行 `vtrain_*`、**直接读取移交的 `telemetry_summary.jsonl` 中的 `planned_windows` 精确 `[start_frame, end_frame)` 边界切出多个非重叠 3–5 秒窗口并绑定各自 `window_id` 与 11 叶字段标签**，稳定产出 3,200–3,800 切片且与 `veval_*` 评估模式物理隔离）。
 4. **扩展 `script/five_label_eval/freeze_virtual_subset.py`**：首轮 `eval-virtual-v1` 可零修改直接走 8f 冻结；同步增加 `--num-frames {8,16}` 以支持 `video/16f` 通道的同口径冻结与可见性审计。
-5. **扩展 `script/five_label_sft/build_dataset.py`**：新增 `--virtual-train-dir data/virtual/train-aug-v1 --virtual-ratio <r>`，消费 `train-aug-v1` 确定性派生切片标签与预抽 L3 PNG，强制断言与 `veval_*`、`fold_{k}_val`、`eval-test-v1`、`DEC-007` 交集全为 `∅`，与真实 `data/subvideo-review/reviews.json` 物理隔离。
+5. **扩展 `script/five_label_sft/build_dataset.py`**：新增 `--virtual-train-dir data/virtual/train-aug-v1 --virtual-ratio <r>`，按 `window_id` 消费经 `--mode train-multiwindow` 绑定验证的逐窗 11 叶字段标签与预抽 L3 PNG，强制断言与 `veval_*`、`fold_{k}_val`、`eval-test-v1`、`DEC-007` 交集全为 `∅`，与真实 `data/subvideo-review/reviews.json` 物理隔离。
 
 ---
 
