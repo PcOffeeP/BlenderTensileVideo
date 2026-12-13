@@ -26,17 +26,20 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check Python syntax for generator scripts
+      - name: Check Python syntax for generator and pipeline scripts
         run: |
           python3 - <<'PY'
           import py_compile
           from pathlib import Path
 
-          py_files = sorted(Path("generator").rglob("*.py"))
-          assert py_files, "No Python files found under generator/"
+          py_files = []
+          for root in ("generator", "pipeline"):
+              files = sorted(Path(root).rglob("*.py"))
+              assert files, f"No Python files under {root}/"
+              py_files.extend(files)
           for path in py_files:
               py_compile.compile(str(path), doraise=True)
-          print(f"✅ Compiled {len(py_files)} Python files under generator/ successfully.")
+          print(f"✅ Compiled {len(py_files)} Python files under generator/ and pipeline/ successfully.")
           PY
 
       - name: Validate JSON files under datasets/, review/, and generator/
@@ -62,3 +65,6 @@ jobs:
 
       - name: Run offline pytest suite
         run: pytest -q -m "not blender"
+
+      - name: Audit virtual plans without rendering
+        run: python3 -m pipeline.gates.anti_leakage --check-plans
