@@ -76,7 +76,7 @@ class Lab:
                 scene, "Foreground", (0, 0, 0), (0.225, 0.028, 0.14), self.mats["ink"]
             )
         self.debris = (
-            Debris(scene, m, tray, self.mats["specimen"])
+            Debris(scene, m, tray, self.mats)
             if s.positive("A10") or s.archetype == "A12"
             else None
         )

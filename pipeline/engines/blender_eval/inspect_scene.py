@@ -15,6 +15,17 @@ def _positions(lab):
     return [obj.matrix_world.translation.copy() for obj in lab.debris.objects]
 
 
+def _paint_points(lab, parent):
+    """Compare visible paint in the remnant frame, independent of Bullet translation and roll."""
+    remnant = lab.debris.objects[0]
+    inverse = remnant.matrix_world.inverted()
+    marks = [o for o in lab.scene.objects if o.name.startswith("paint.") and not o.hide_render]
+    require(len(marks) == 10, "missing or duplicate A12 markings")
+    require(all(o.parent == parent and o.active_material == lab.mats["ink"] for o in marks), "A12 ink")
+    marks.sort(key=lambda o: (inverse @ o.matrix_world @ o.data.vertices[0].co).z)
+    return [inverse @ o.matrix_world @ v.co for o in marks for v in o.data.vertices]
+
+
 def _check_debris(lab):
     """Measure post-release visibility and settling from Bullet transforms, never animation keys."""
     debris = lab.debris
@@ -22,7 +33,15 @@ def _check_debris(lab):
     release = debris.post
     lab.pose(release - 1)
     require(all(o.hide_render for o in debris.objects), "premature release")
+    if s.archetype == "A12":
+        clamped = _paint_points(lab, None)
     lab.pose(release)
+    if s.archetype == "A12":
+        released = _paint_points(lab, debris.objects[0])
+        require(
+            all((a - b).length < 1e-6 for a, b in zip(clamped, released, strict=True)),
+            "A12 paint shift",
+        )
     require(all(not o.hide_render and not o.rigid_body.kinematic for o in debris.objects), "release")
     initial = _positions(lab)
     w, h = s.imaging.resolution

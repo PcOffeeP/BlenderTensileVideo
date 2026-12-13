@@ -7,7 +7,7 @@ from math import dist
 
 import pytest
 
-from pipeline.engines.blender_eval.specimens import solids
+from pipeline.engines.blender_eval.specimens import markings, solids
 from pipeline.engines.mechanics import Motion
 from pipeline.engines.schedule import observation_frames, schedule
 from pipeline.export.eval_source import assemble, decoded_pts, verify_downstream
@@ -159,6 +159,16 @@ def test_slip_and_post_fracture_are_disjoint():
     assert drop.frame(drop.post - 1).strain >= 0.05
     assert drop.frame(drop.post + 4).degrip == 0 < drop.frame(drop.post + 5).degrip
     assert all(f.slip == 0 and (not f.degrip or f.load == 0) for f in drop.frames())
+
+
+@pytest.mark.parametrize("suffix", ["degrip_poly_pos", "degrip_metal_pos"])
+def test_degrip_paint_handoff(suffix):
+    m = Motion(source(suffix))
+    clamped = m.frame(m.post + 4)
+    paint = markings(m, clamped, upper_only=True)
+    assert len(paint) == 10 and all(mark.finish == "ink" for mark in paint)
+    assert paint == markings(m, clamped)
+    assert not markings(m, m.frame(m.post + 5))
 
 
 def test_crack_and_scratch_curves():

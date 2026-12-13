@@ -179,7 +179,7 @@ def solids(m, f):
     return result
 
 
-def markings(m, f):
+def markings(m, f, *, upper_only=False):
     """Material-attached paint, never used to determine connected components."""
     s = m.s
     marks = []
@@ -191,9 +191,9 @@ def markings(m, f):
         coords = [m.half - 0.02 * i for i in range(-5, 5)]
     for i, z in enumerate(coords):
         side = 1 if z > s.fracture.site_coord else -1
-        axial, scale = m.point(z, f, side)
-        if f.degrip and side > 0:
+        if (upper_only and side < 0) or (f.degrip and side > 0):
             continue
+        axial, scale = m.point(z, f, side)
         r = width * scale / 2
         if s.geometry.section == "圆形":
             rings = [
@@ -209,7 +209,7 @@ def markings(m, f):
                 for dz in (-0.002, 0.002)
             ]
         marks.append(loft(f"paint.{i}", rings, "ink"))
-    if s.archetype == "A09" and s.variant == "neg":
+    if not upper_only and s.archetype == "A09" and s.variant == "neg":
         z, scale = m.point(0, f)
         for i in (-1, 1):
             rings = [
