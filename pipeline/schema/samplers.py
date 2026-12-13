@@ -277,7 +277,8 @@ def _source(
         "爆炸性断裂" if explosive else mode if full else "不适用",
         site if full or partial else "不适用",
         center,
-        "多处" if explosive else "双侧" if partial else "一处" if full else "不适用",
+        # Distinguish the bilateral ceramic snap from its single-origin hard negative.
+        "多处" if explosive else "双侧" if partial or name == "veval_v1_cer_snap_base" else "一处" if full else "不适用",
         0,
         "碎裂多面体" if explosive else "参差纤维" if comp else "曲折锯齿" if neck else "较平直",
         steps,
