@@ -162,10 +162,10 @@ flowchart LR
 | **E2** | `fracture.mechanism` | L1 | `enum(韧性断裂, 脆性断裂, 半脆半韧断裂, 界面脱粘, 爆炸性断裂, 不适用)` | 切换断裂求解器、Voronoi 碎裂、层间剥离或颈缩分离及曲线卸载形态 | 严禁违背 `A1`/`D4`；上游整片与下游流式 `authoritative_mode` 按 §6.1 双轨落盘（`DESIGN.md:77` vs `label.md:42`） | Eval 按缺口全覆；Train 按 14 族配额 |
 | **E3** | `fracture.site_class` | L1 | `enum(标距内, 标距外非根部, 夹口根部, 不适用)` | 限定断裂带落于标距中段(`0.35–0.65L`)、偏端(`0.10–0.22L`)或齐根(`0–0.05L`) | 上游 `metadata` 保留原词 `夹口根部`，导出 `labels.csv` 与 `streaming_timelines.jsonl` 的 `authoritative_site` 时**必须复用 `generator/export_video_labels.py:251-259` 映射 `夹口根部 → 夹持根部`**（防下游静默退化为 `无法判断`） | Eval A05 同材料三位置对照；Train 三类均衡 |
 | **E4** | `fracture.site_coord` | L2 | `float`（初始材料坐标） | 精确移动整个破坏区上下位置，校验整区两端均不越过 `E3` 边界 | 联动 `D6`/`B6`/`C3` | 在 `E3` 合法区间内采样 |
-| **E5** | `fracture.crack_init_count` | L1 | `enum(一处, 双侧, 多处, 不适用)` | 决定单侧边裂、双侧对向开裂（A09）还是多裂纹分叉（A10） | 联动 `E1`/`A09`/`A10` | A09 覆盖单/双侧；A10 强制多处 |
+| **E5** | `fracture.crack_init_count` | L1 | `enum(一处, 双侧, 多处, 不适用)` | 决定单侧边裂、双侧对向开裂（A09）、多裂纹分叉（A10 爆炸正例）或单裂脆断（A10 同族难负例） | 联动 `E1`/`A09`/`A10`/`variant`：**仅 A10 爆炸正例（`variant=="pos"`）强制 `多处`**；A10 难负例（如 `veval_v1_exp_cer_single` 单裂负例与 Train 35 源难负例）允许 `一处`/`双侧` 且 `free_shard_count == 0` | A09 覆盖单/双侧；A10 爆炸正例强制多处、A10 难负例允许一处/双侧 |
 | **E6** | `fracture.crack_angle_deg` | L1 | `float`（横向 `0°±8°`；斜裂 `20°–50°`） | 改变断口倾角与裂纹扩展方向 | 联动 `A4`/`E7` | Eval 锁定；Train 连续覆盖横/斜裂 |
 | **E7** | `fracture.surface_morphology` | L1 | `enum(较平直, 曲折锯齿, 参差纤维, 碎裂多面体)` | 改变断口三维几何起伏与断面光照阴影细节 | 与 `E2`/`A3` 匹配 | 陶瓷平直/微折、金属杯锥/锯齿、复材参差 |
-| **E8** | `fracture.progression_frames` | L1 | `int`（突发 `1–2 帧`；渐进 `10–45 帧`） | 改变首次开裂到最终失贯通的跨帧时长 | 强制 `G3 <= G4` 且 `G4 - G3 == E8/fps` | Eval 同组锁定；Train 覆盖突发与渐进 |
+| **E8** | `fracture.progression_frames` | L1 | `int \| None`（仅完全断裂源非空：突发 `1–2 帧`、渐进 `10–45 帧`；未断裂源置 `None`） | 改变首次开裂到最终失贯通的跨帧时长 | **条件约束（仅当 `E1 == 完全断裂` 且 `G3`/`G4` 均非空时校验）**：`G3 <= G4` 且 `round((G4 - G3) * fps) == E8`（对 6 位小数解码时间表允许 `abs((G4 - G3) - E8/fps) <= 1e-5`）；未断裂源（A09 局部开裂、A11 滑移、A13 停载，`G4 == None`）跳过 `E8` 比较且不得触发空值比较异常 | Eval 同组锁定；Train 覆盖突发与渐进（未断裂正例置 `None`） |
 | **E9** | `fracture.debond_length` | L2 | `float`（基准 `0.75–1.30×`） | 改变 A07 层合板界面分离沿轴向扩展长度 | 不得越出自由段与夹口边界 | 仅 A07 采样 |
 | **E10** | `fracture.debond_opening` | L2 | `float`（基准 `0.75–1.35×`） | 改变 A07 相邻铺层法向张开间距与视觉可辨度 | 硬守投影间距 `>= 3 px` 且零穿模 | 仅 A07 采样 |
 | **E11** | `fracture.event_order` | L1 | `enum(同时开始, 分层先于断裂, 开裂后断裂, 不适用)` | 决定 `delamination_start_sec` / `crack_start_sec` 与 `t_frac_post` 的先后关系及曲线阶梯降时刻 | A07/A09 按此写入源时间轴 | Train 覆盖同时与先后两种 |
@@ -470,7 +470,8 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 4. **CI 与既有脚本适配（Phase 1 必改）**：
    - `pytest.ini`：`pythonpath = . generator`（确保本机与 CI 可直接导入 `pipeline` 与 `generator`）；
    - `.github/workflows/pr-checks.yml`：`syntax-and-json-check` 同时编译 `generator/**/*.py` 与 `pipeline/**/*.py`（Job 名不变，无缝受 `protect-main` 保护）；
-   - `review/<批名>/.review-queue-ignore`：`pipeline/run_batch.py pilot` 输出首例接触表进 `review/` 时自动写 `.review-queue-ignore`，不破坏 `python3 generator/export_video_labels.py --summary`。
+   - `review/<批名>/.review-queue-ignore`：`pipeline/run_batch.py pilot` 输出首例接触表进 `review/` 时自动写 `.review-queue-ignore`，不破坏 `python3 generator/export_video_labels.py --summary`；
+   - `.gitignore`（Phase 1 必补）：新增 `datasets/*/curves/*.csv` 忽略规则，并在 Phase 1 及首次打包验收时执行 `git check-ignore -v --no-index datasets/train-aug-v1/curves/probe.csv`（退出码须为 `0`），确保未压缩大体积曲线 CSV 永不意外污染 Git 工作树。
 
 ---
 
@@ -480,7 +481,7 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 
 | 阶段 | 建议分支 / PR | 核心交付物 | 实测闸门与通过标准 |
 |---|---|---|---|
-| **Phase 1：底座、CI 与防泄漏框架** | `work/pipeline-foundation` | `pytest.ini`、`.github/workflows/pr-checks.yml`、`pipeline/{schema,gates,export}/`、`pipeline/assets/` 离散色板表 + `tests/test_pipeline_schema_and_isolation.py`（不写入 `_work/` 或 `datasets/`） | 离线 `pytest` 全绿（6 轴防泄漏、AST 零跨池 import、CIELAB 全矩阵 `ΔE >= 15.0`、G2/G3/G4/G5 覆盖 A09/A11 未断裂与全断三例、A10 65正+35负配额、位置映射与解码时间表首帧边界、同材料配对及 `pending_activation` 分阶段门禁） |
+| **Phase 1：底座、CI 与防泄漏框架** | `work/pipeline-foundation` | `pytest.ini`、`.gitignore`（补 `datasets/*/curves/*.csv`）、`.github/workflows/pr-checks.yml`、`pipeline/{schema,gates,export}/`、`pipeline/assets/` 离散色板表 + `tests/test_pipeline_schema_and_isolation.py`（不写入 `_work/` 或 `datasets/`） | 离线 `pytest` 全绿（6 轴防泄漏、AST 零跨池 import、CIELAB 全矩阵 `ΔE >= 15.0`、含 **E8** 与 G2–G5 的完整参数校验覆盖 A09/A11 未断裂正例与全断三例、含 **E5** 的完整参数校验接受 `veval_v1_exp_cer_single` 单裂负例与 A10 `65 正 + 35 负` 配额、位置映射与解码时间表首帧边界、同材料配对及 `pending_activation` 分阶段门禁）+ `git check-ignore -v --no-index datasets/train-aug-v1/curves/probe.csv` 退出码 `0` |
 | **Phase 2：前置核验 + 占坑 + 单源跑通 + 测评批 `eval-virtual-v1`** | `work/eval-virtual-v1` | `pipeline/{assets/eval_assets,engines/blender_eval}/` → **① 下游基线核验 + 共享资源占坑**：先核对下游纯真实 Fold 0 跑通记录，再按 `AGENTS.md` §一.4 检查在途 PR 并提交变更单开 Draft PR 锁定 `_work/` 与 `datasets/`；**② 单源全链探针**：先用 1 条源片跑通 MP4 + 逐源 `metadata/<id>.json` + `curves/<id>.csv` + `streaming_timelines.jsonl`（FFprobe 解码时间表覆盖向上/向下舍入帧索引）并在下游 `derive_labels.py`/`sampler.py` 验通；③ 出 6 条（3 对，含 1 对长慢加载片）先导片采集真实 `render_seconds` 并核验 Blender 5.2 `NodeGroupOutput` 失焦；④ 通过后出齐 36 源打包 `datasets/eval-virtual-v1/` 并转正 PR | 首帧 `SSIM >= 0.99`、断后峰值 ROI 差异过线、全部物理/解码/曲线同步/12+4 落地门禁通过、**用户逐源验收 36 源与 4×4 拼图** |
 | **Phase 3：占坑 + 千条训练批 14 族首例放行** | `work/train-aug-pilots` | `pipeline/{assets/train_assets,engines/{blender_train,postprocess}}/` → **① 首次写 `_work/` 前按 `AGENTS.md` §一.4 开 Draft PR 占坑**；② 渲染 14 个模板族首例（14 源，覆盖短/中/长慢加载档与三段自适应渲染，实测 `BLENDER_WORKBENCH` `render_seconds`）输出至 `review/train-aug-v1-pilot/`（自动写 `.review-queue-ignore`）并转正 PR | 实测 `BLENDER_WORKBENCH` 三档时长单条耗时校准 Phase 4 排期；**用户逐族放行 14 个首例的画面、同步曲线、物理 ROI 裁幅与时间轴真值** |
 | **Phase 4：占坑 + 千条训练批满编生产与盲抽** | `work/train-aug-v1` | **① 首次写 `_work/` 与 `datasets/` 前按 `AGENTS.md` §一.4 开 Draft PR 占坑**；② 按 `train_plan.json` 批量产出 1,080 长源（100% `BLENDER_WORKBENCH` + Bullet RB + 三段自适应渲染，270 短 / 324 中 / 486 长慢加载，分批 `--resume` 执行）+ 逐源 `metadata/` + 同步 `curves/` + `streaming_timelines.jsonl` + 60–100 源分层盲抽 → 打包 `datasets/train-aug-v1/` 并转正 PR | 自动门禁全绿（按变体分支不误杀负例，不达标者重采补齐）；**5%–10% 分层盲抽任一族错误率 `<= 2%`**；支持从交付包直接复核任意单条配置与标签依据 |
@@ -495,7 +496,7 @@ frame_idx,time_sec,jaw_displacement,gauge_strain,nominal_load_norm,curve_regime
 1. **治理决策 `docs/decisions/0010-virtual-streaming-eval-and-aug.md`（`DEC-010`，避开已占用的 `DEC-009`）**：
    - 正式确立 `eval-virtual-v1`（独立并行流式诊断轨，永久禁训）与 `train-aug-v1`（可控比例流式训练增广轨）的双轨使用边界；
    - 定义从 `tensile-jev-4head/1` 升级激活 `DISABLED_SLOTS`（`未夹紧` / `爆炸性断裂`；若需把 A09 纳入正负开裂评分则一并声明可选 `开裂` 辅助位，否则 A09 仅作 Head 1 `crack_not_yet_fractured_stress` 单列诊断）与同步曲线融合头的版本化契约（如 `tensile-jev-4head/2`）。
-2. **两阶段导入封签脚本（含逐源 `metadata/` 实体移交与缺件拒收）**：上游 `BlenderTensileVideo` 干净提交后，实体 `rsync` 复制 `videos/`、`metadata/`、`labels.csv`、`streaming_timelines.jsonl`、`curves/` 及 `eval_pairs.json`（Eval 批）至 `data/virtual/<version>/`，在目标目录逐成员核对 `video_sha256`、`metadata_sha256`（缺失任一 `metadata/<id>.json` 或哈希不符立即拒绝封签）、`curve_sha256` 与 `streaming_timelines.jsonl` 哈希，再读取上游 `git_head`、`working_tree_dirty == false` 与上游 `manifest_sha256` 合并封签 `data/virtual/<version>/manifest.json`（不改历史 V1 包边界）。
+2. **两阶段导入封签脚本（含逐源 `metadata/` 实体移交与缺件拒收）**：上游 `BlenderTensileVideo` 干净提交后，实体 `rsync` 复制 `videos/`、`metadata/`、`labels.csv`、`streaming_timelines.jsonl`、`curves/` 及 `eval_pairs.json`（Eval 批）至 `data/virtual/<version>/`，在目标目录按上游源清单逐成员核对视频摘要（读取上游成员字段 `sha256`，与 `generator/export_video_labels.py:412` 一致；注：`video_sha256` 仅为导出器检查报告输出字段，勿将其当源清单键名）、`metadata_sha256`（缺失任一 `metadata/<id>.json` 或哈希不符立即拒绝封签）、`curve_sha256` 与 `streaming_timelines.jsonl` 哈希，再读取上游 `git_head`、`working_tree_dirty == false` 与上游 `manifest_sha256` 合并封签 `data/virtual/<version>/manifest.json`（不改历史 V1 包边界）。
 3. **扩展 `script/streaming_data/` 支持虚拟源时间轴与因果曲线加载**：
    - 新增虚拟源加载入口，读取 `data/virtual/{eval-virtual-v1,train-aug-v1}/streaming_timelines.jsonl`，按每个成员显式声明的 `curve_path` 读取对应的 `curves/<id>.csv` 并校验行数 `== total_frames`；模型曲线输入**仅取纯数值观测列 `[time_sec, jaw_displacement, gauge_strain, nominal_load_norm]` 且截断至 `time_sec <= t_end`（严禁读取 `curve_regime`）**，复用 `sample_streaming_frame_indices()`（12+4 因果采样）与 `derive_streaming_target()`；
    - 强制隔离守卫：训练加载器遇到 `veval_*` 直接 `fail_closed` 报错拒收，且绝不触碰真实 `fold_k_val` / `eval-test-v1` / `DEC-007` 排除源。
