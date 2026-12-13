@@ -27,7 +27,7 @@ V1 的[单参数设计](docs/history/video-v1/fracture-variation-stage1.md)、[�
 
 ## 制作与收录
 
-1. **选样。** 按[项目设计](docs/DESIGN.md)确定用途、适用的拉伸行为及参数搭配，再从[参数与测量规范](docs/video-generation-parameters.md)选择基准、变化项、固定条件和检查方法。
+1. **选样。** 按[项目设计](docs/DESIGN.md)确定用途、适用的拉伸行为及参数搭配，再从[参数与测量规范](docs/video-generation-parameters.md)选择基准、变化项、固定条件和检查方法。面向下游微调的两批虚拟视频（`eval-virtual-v1` 与千条级 `train-aug-v1`）统一参数化实施蓝图见[双批虚拟视频生成方案](docs/dual-batch-virtual-video-plan.md)。
 2. **制作。** 按[生成器说明](generator/README.md)在 `_work/<任务>/` 生成、检查和返工。保留适用的几何测量、时序和最终编码证据。
 3. **送审。** 将可观看的 MP4 和同名 JSON 放入 `review/<批次>/`，分别记录技术核验、画面及标签确认。
 4. **收录。** 用户确认用途后，将配对文件纳入指定版本的数据集，核验校验值并重导标签。已交付 V1 的成员固定。旧批次另有 22 个拟生成配置受几何检查阻断，若重启，先处理狗骨间隙和金属韧断体积回归。
