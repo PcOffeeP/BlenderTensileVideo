@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_slip_metal_neg",
+  "video_sha256": "c2de6de7fe80648ee5c46a36b5b588c910c98a26f0d54fb9ac690df1d0adb593",
+  "metadata_sha256": "bf743e0995f300fd1abbd2dfc4e7d4619d2431805f74825e412ed13a5de5c021",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_slip_metal_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [],
+    "decoded_review": "上夹具与标线保持相对位置，末段仍连续，未见局部颈缩。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "为拉伸保持对照，位移与载荷采用归一化设定，不能由此推算真实屈服或极限强度。 金属大伸长为特意构造的反例。"
+  ]
+}

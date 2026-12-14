@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_metal_brittle_pos",
+  "video_sha256": "f385e7c680fabff288e504c92f26672e2167f9f52a3e8b1e85e70ddf46092467",
+  "metadata_sha256": "8bf88e3e1e559e0604231a36e43f6fef44ecfb9aa9397095586618d4d8956472",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    224,
+    447,
+    671,
+    894,
+    1118,
+    1341,
+    1565,
+    1788,
+    2012,
+    2235,
+    2459,
+    2460,
+    2480,
+    2500,
+    2520
+  ],
+  "video_path": "veval_v1_metal_brittle_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 1950,
+    "terminal_gap_px": 5.5559492111206055,
+    "decoded_review": "金属圆棒加载时直径基本均匀，未见局部明显颈缩。F1950（65 秒）模型断开，夹具短暂续行，约 F1958 可见贯通间隙。 末态投影净间隙约 5.6 像素。",
+    "first_visible_separation_frame": 1958
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

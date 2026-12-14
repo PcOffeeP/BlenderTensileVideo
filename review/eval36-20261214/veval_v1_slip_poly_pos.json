@@ -1,0 +1,52 @@
+{
+  "id": "veval_v1_slip_poly_pos",
+  "video_sha256": "67898b53a486d2cedb06f7f5fa93a4ca64b384334ca0169a0e7d95fdf9fea8ff",
+  "metadata_sha256": "6513dfcd2c4b98a1c7b4853b4b32c0da7bb2ecc964115afb7ddf75b116d8728b",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    191,
+    382,
+    572,
+    763,
+    954,
+    1145,
+    1336,
+    1527,
+    1717,
+    1908,
+    2099,
+    2100,
+    2120,
+    2140,
+    2160
+  ],
+  "video_path": "veval_v1_slip_poly_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "高分子",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "未夹紧",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [
+      2100,
+      2120,
+      2140,
+      2160
+    ],
+    "decoded_review": "58.50 秒起模拟未夹紧滑移。F2100、2120、2140、2160 夹口和标线相对移动，试样保持连续，末段滑出。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "夹口边界清晰度有限，完全滑出时刻按模型记录。"
+  ]
+}

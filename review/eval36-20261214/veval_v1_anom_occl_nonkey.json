@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_anom_occl_nonkey",
+  "video_sha256": "f1f38ce35c11f22c21734ef40f6c62262ef8183c1f9ca71b3064754eb2f98937",
+  "metadata_sha256": "33127ff8edbe81b2ff1eae114b902fab25eb9e499efdf49dc596e89e6b6a6c60",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_anom_occl_nonkey.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "遮挡仅覆盖右侧立柱。F386 可见局部细痕，F387 出现断续亮线，F388 首次能清楚辨认贯通断口。",
+    "first_visible_separation_frame": 388
+  },
+  "unknowns": [
+    "模型在 F387 断裂，画面清晰可辨的断口晚一帧。小变形快断属于建模设定。"
+  ]
+}

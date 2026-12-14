@@ -1,0 +1,51 @@
+{
+  "id": "veval_v1_slip_metal_pos",
+  "video_sha256": "e0dc7401e45d5675a030ca5d4d97e9af588c92a8f5bae9849ad4e0fe1a35731d",
+  "metadata_sha256": "c92cf1ea2a3393fe733f9e9c99b179538fe465ab85205fd18877c948ef074bfa",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_slip_metal_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "未夹紧",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [
+      420,
+      440,
+      460,
+      480
+    ],
+    "decoded_review": "试样未断。上夹口移过标线。F386 至 F599 夹口约上移 49 像素，近端标线仅移动约 1 像素。"
+  },
+  "unknowns": [
+    "F584 为模型完全滑出时刻，末帧间隙仅约 2 像素，画面不能定位精确滑出帧。"
+  ]
+}

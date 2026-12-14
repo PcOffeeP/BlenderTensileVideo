@@ -1,0 +1,53 @@
+{
+  "id": "veval_v1_lowres_exp_pos",
+  "video_sha256": "89c2a11c8c76a54d41b413aa57fd70f9bdcd1f769f2bba917029f059767b3817",
+  "metadata_sha256": "03fa21b93c760ecc40ac65742aa0ceb2fcf1ca9e64328314d9ab26a20e87dc78",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    49,
+    98,
+    147,
+    196,
+    245,
+    294,
+    343,
+    392,
+    441,
+    490,
+    539,
+    540,
+    560,
+    580,
+    600
+  ],
+  "video_path": "veval_v1_lowres_exp_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "爆炸性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 468,
+    "terminal_gap_px": 113.60551834106445,
+    "visible_frames": [
+      540,
+      560,
+      580,
+      600
+    ],
+    "decoded_review": "F468 中段出现碎裂，F474 可见多个碎块散开，F540 至 F600 下夹具附近仍有残留碎片。 末态投影净间隙约 113.6 像素。",
+    "first_visible_separation_frame": 468
+  },
+  "unknowns": [
+    "碎块数量来自场景。画面可辨碎裂与残留碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
+  ]
+}

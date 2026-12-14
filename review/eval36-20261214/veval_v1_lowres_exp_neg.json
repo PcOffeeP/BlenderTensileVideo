@@ -1,0 +1,53 @@
+{
+  "id": "veval_v1_lowres_exp_neg",
+  "video_sha256": "8476ebccf5f5705b24ed38bde6a3d82169eea30e748a49ead8d41f7e6913433e",
+  "metadata_sha256": "e6630c8ca2c78b9a58c1f5805dcdf9afbe4791fc1f65364403d78ba1370ad6bd",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    49,
+    98,
+    147,
+    196,
+    245,
+    294,
+    343,
+    392,
+    441,
+    490,
+    539,
+    540,
+    560,
+    580,
+    600
+  ],
+  "video_path": "veval_v1_lowres_exp_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 468,
+    "terminal_gap_px": 6.616363525390625,
+    "visible_frames": [
+      540,
+      560,
+      580,
+      600
+    ],
+    "decoded_review": "F468 模型断开，约 F475 可辨贯通间隙。两段均留在夹口内，下夹具与接料盘未见散落碎块。 末态投影净间隙约 6.6 像素。",
+    "first_visible_separation_frame": 475
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

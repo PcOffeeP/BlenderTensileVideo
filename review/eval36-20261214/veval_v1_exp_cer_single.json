@@ -1,0 +1,53 @@
+{
+  "id": "veval_v1_exp_cer_single",
+  "video_sha256": "f79d45108ed35086403f604c8dd05d675865f8516730020ae0d7ef970c635387",
+  "metadata_sha256": "dc6e6be8b910d4457d1698cfc4f82e1efc5c99605f4498c320ead92cf58d32f0",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_exp_cer_single.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "terminal_gap_px": 3.8857269287109375,
+    "visible_frames": [
+      420,
+      440,
+      460,
+      480
+    ],
+    "decoded_review": "F386 中段出现细痕，模拟在 F387 断开。随夹具继续上移，约 F395 能辨认贯通间隙，未见游离碎片。 末态投影净间隙约 3.9 像素。",
+    "first_visible_separation_frame": 395
+  },
+  "unknowns": [
+    "单侧起裂是建模设定，凭远景难以可靠辨认。可辨帧约有一帧误差。"
+  ]
+}

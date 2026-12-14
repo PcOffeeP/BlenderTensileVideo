@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_metal_ductile_neg",
+  "video_sha256": "59d0ffb87d588012e274c99c023b792039cac3f474eb385ba7b4f151698606f3",
+  "metadata_sha256": "4404a9d65fb315713822ec208ea4480ad9d1bb78b2c01730f3e48a1f04ea5fd5",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    224,
+    447,
+    671,
+    894,
+    1118,
+    1341,
+    1565,
+    1788,
+    2012,
+    2235,
+    2459,
+    2460,
+    2480,
+    2500,
+    2520
+  ],
+  "video_path": "veval_v1_metal_ductile_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "韧性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 1950,
+    "terminal_gap_px": 156.02663040161133,
+    "decoded_review": "断前中部逐渐变细。F1409（46.97 秒）达到模型颈缩阈值，F1949 仍有连接，F1950 可见贯通间隙，两段随后回缩。 末态投影净间隙约 156.0 像素。",
+    "first_visible_separation_frame": 1950
+  },
+  "unknowns": [
+    "最小相对截面积约为 44%。断后回缩和残余变形是定性设定，未标定塑性应变。"
+  ]
+}

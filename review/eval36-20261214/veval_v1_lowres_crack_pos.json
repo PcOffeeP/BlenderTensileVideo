@@ -1,0 +1,54 @@
+{
+  "id": "veval_v1_lowres_crack_pos",
+  "video_sha256": "181bb73416df6b623f27a45d249cd457b48aa479c574c6038bad1425e457d984",
+  "metadata_sha256": "5cedf9d754edc9f74b037ba1ceecb433e24f51acfccbe6b5380b63e33a4266c2",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    35,
+    71,
+    106,
+    141,
+    176,
+    212,
+    247,
+    282,
+    317,
+    353,
+    388,
+    389,
+    409,
+    429,
+    449
+  ],
+  "video_path": "veval_v1_lowres_crack_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "局部破坏但仍连接",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "opening_px": 8.690032958984375,
+    "bridge_ratio": 0.2799999992694887,
+    "visible_frames": [
+      389,
+      409,
+      429,
+      449
+    ],
+    "decoded_review": "F278 起两侧边缘出现对向开口。末帧中央仍有材料连接，未完全断开。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "模拟中央连桥宽度为原宽的约 28%。开口与连桥宽度按几何模型计算，不能据此推断真实裂纹深度。"
+  ]
+}

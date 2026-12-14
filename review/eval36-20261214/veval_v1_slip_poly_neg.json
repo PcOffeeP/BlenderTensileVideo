@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_slip_poly_neg",
+  "video_sha256": "3e3c36fbe320e2d68559f46707fd141ca262b52933e7377d121386731c9c4ea5",
+  "metadata_sha256": "ff9a997f4f89be8672f6a3c82593692865efb3ca4b25e3e374b054c5b70f95e5",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    191,
+    382,
+    572,
+    763,
+    954,
+    1145,
+    1336,
+    1527,
+    1717,
+    1908,
+    2099,
+    2100,
+    2120,
+    2140,
+    2160
+  ],
+  "video_path": "veval_v1_slip_poly_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "高分子",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [],
+    "decoded_review": "标线随上夹具移动，试样持续均匀伸长。末帧未见局部明显变细或断口。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "为拉伸保持对照，位移与载荷采用归一化设定，不能由此推算真实屈服或极限强度。"
+  ]
+}

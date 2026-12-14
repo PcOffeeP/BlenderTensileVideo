@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_anom_clean",
+  "video_sha256": "1141ce2c66807e7d3ecf5c5eacf3dc3f6f5fab3941c8eea9bc7e9dbbe7c4d853",
+  "metadata_sha256": "2430440bdf752c9ce9d8fb1c6257e362b8a6e7832fe6dc95f57a002a957f77bb",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_anom_clean.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "相同取景下中段始终无遮挡。F387 可见断口细线，F388 可辨贯通间隙。",
+    "first_visible_separation_frame": 388
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

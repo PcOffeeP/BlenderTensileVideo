@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_cfrp_snap_base",
+  "video_sha256": "28f1d8fd392904ff278fa11f8f7ee7ec1a462b7c633a9fc1af71b2ca6dd04698",
+  "metadata_sha256": "9ea7b7941ec3c1ccaf6fae83cc7fd1193d2b97ea1c1011a4f91405c48a38c1a1",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_cfrp_snap_base.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "复材",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "F386 右缘出现细痕，F387 为断续亮线，F388 可见贯通间隙。两段均留在夹具内，无分层或游离碎片。",
+    "first_visible_separation_frame": 388
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

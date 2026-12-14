@@ -1,0 +1,51 @@
+{
+  "id": "veval_v1_lowres_slip_pos",
+  "video_sha256": "28e3021a2e38befee15cc266338ff4d5cfb9c7fe08b8702eab8fd746904ca1b0",
+  "metadata_sha256": "5fe010d87be76afa6acc6b4c92f0cd1ac8125b4c9dca71f7b206332fcd338c20",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    125,
+    251,
+    376,
+    501,
+    627,
+    752,
+    878,
+    1003,
+    1128,
+    1254,
+    1379,
+    1380,
+    1400,
+    1420,
+    1440
+  ],
+  "video_path": "veval_v1_lowres_slip_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "高分子",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "未夹紧",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [
+      1380,
+      1400,
+      1420,
+      1440
+    ],
+    "decoded_review": "F1170 后上夹口逐渐相对标线滑移，F1440 已明显可见。至 F1799 夹口约上移 40 像素，标线约移动 1 像素，试样连续。"
+  },
+  "unknowns": [
+    "F1753 为模型完全滑出时刻，末态仅约 1 像素间隙，画面不能定位精确滑出帧。"
+  ]
+}

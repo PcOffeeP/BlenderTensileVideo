@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_degrip_poly_pos",
+  "video_sha256": "7f39b4da48dafc45f592d568c6daf5b21b1297f698895ddd1ad4f52612fc44ef",
+  "metadata_sha256": "c0c3371f547eb2db3c7e1845115a549e57a5dd9eea76f2e848e8fe1f4e18172a",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    191,
+    382,
+    572,
+    763,
+    954,
+    1145,
+    1336,
+    1527,
+    1717,
+    1908,
+    2099,
+    2100,
+    2120,
+    2140,
+    2160
+  ],
+  "video_path": "veval_v1_degrip_poly_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "高分子",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "半脆半韧断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 1755,
+    "release_frame": 1760,
+    "decoded_review": "F1755（58.50 秒）试样断开，F1760 起上段脱离夹具，F1766 标线仍随残段移动，随后落向接料盘。",
+    "first_visible_separation_frame": 1755
+  },
+  "unknowns": [
+    "回缩与脱夹冲量未经实测标定，未见独立双断口区域，半脆半韧仅为建模设定。"
+  ]
+}

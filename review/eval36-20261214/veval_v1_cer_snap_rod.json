@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_cer_snap_rod",
+  "video_sha256": "a97744d1bc3c0b2eae99d9318f80a2e358fff2b6cb95e2a02bbfd2e2af6f4ae3",
+  "metadata_sha256": "254bb5e83283786b9f098857e7938369fa71e20bf7fdeda64c0e3e6d1681f753",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    27,
+    54,
+    81,
+    108,
+    135,
+    163,
+    190,
+    217,
+    244,
+    271,
+    298,
+    299,
+    319,
+    339,
+    359
+  ],
+  "video_path": "veval_v1_cer_snap_rod.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 213,
+    "terminal_gap_px": 9.303102493286133,
+    "decoded_review": "圆棒中部 F212 出现细痕，F213 模型断开。约 F219 可见贯通间隙，两端仍在夹具内。 末态投影净间隙约 9.3 像素。",
+    "first_visible_separation_frame": 219
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

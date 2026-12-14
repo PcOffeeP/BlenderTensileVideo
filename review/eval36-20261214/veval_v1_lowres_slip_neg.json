@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_lowres_slip_neg",
+  "video_sha256": "e7311c6280700543fb163ba0951cdfcff424bd12073b7b97fd48f39a580cec21",
+  "metadata_sha256": "cf6148d76f08d0be72b0c3d6dcd2f6014f5c4df5043f77a47f05c2e7bc8d58bf",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    125,
+    251,
+    376,
+    501,
+    627,
+    752,
+    878,
+    1003,
+    1128,
+    1254,
+    1379,
+    1380,
+    1400,
+    1420,
+    1440
+  ],
+  "video_path": "veval_v1_lowres_slip_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "高分子",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [],
+    "decoded_review": "夹口与标线一起上移，试样连续且未见明显局部颈缩。模拟末态应变约 27.5%。"
+  },
+  "unknowns": [
+    "未展示停载和断裂，不能推断后续破坏。"
+  ]
+}

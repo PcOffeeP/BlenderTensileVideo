@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_anom_defocus_key",
+  "video_sha256": "65e02ef273ae321700b8ab072380b350900a98f7aaf6f1e9d6b1ae318f0c2d6f",
+  "metadata_sha256": "dfc43f4af02843835fd5665716e78c7e764ae37e1d551c757fff92090f77d5f1",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_anom_defocus_key.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "视频异常"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "F369 至 F507 持续失焦。F388 至 F389 出现模糊亮带，F508 恢复清晰后首次能可靠辨认贯通断口。",
+    "first_visible_separation_frame": 508
+  },
+  "unknowns": [
+    "F387 是模拟断裂和卸载时刻。失焦窗口内无法单凭画面确认贯通时刻、模式或位置。"
+  ]
+}

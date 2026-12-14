@@ -1,0 +1,55 @@
+{
+  "id": "veval_v1_delam_gfrp_pos",
+  "video_sha256": "f4e91c95ec016f24c5337ac0f14f580aa378dd756b958996c7accc50ce4d4654",
+  "metadata_sha256": "4d370c54dd27ff2aff7531ee65ddf29f03294f8f53fb85668d8f9583586c037c",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    49,
+    98,
+    147,
+    196,
+    245,
+    294,
+    343,
+    392,
+    441,
+    490,
+    539,
+    540,
+    560,
+    580,
+    600
+  ],
+  "video_path": "veval_v1_delam_gfrp_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "复材",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "界面脱粘",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 468,
+    "opening_px": 4.707555770874023,
+    "visible_frames": [
+      540,
+      560,
+      580,
+      600
+    ],
+    "decoded_review": "F461 层间张开，模拟载荷从 0.985 降到 0.807，随后回升到 0.900。F467 主裂纹出现，F468 模型断开并卸载，F469 可辨贯通间隙。",
+    "first_visible_separation_frame": 469,
+    "first_main_crack_frame": 467,
+    "first_delamination_frame": 461
+  },
+  "unknowns": [
+    "为使层间间隙可见，模型将六层横向张开幅度放大。不能从弯曲形态量取局部材料应变。"
+  ]
+}

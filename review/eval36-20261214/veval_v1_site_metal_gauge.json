@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_site_metal_gauge",
+  "video_sha256": "d313e08be20ab2c85b5ab9ecd51bed7d87081d15ae3ce9d7aedf42fb843d8496",
+  "metadata_sha256": "e15056589e4366bebd78887b6e4762bcf7085648dcda066f9dfd41ac230766cc",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_site_metal_gauge.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "F386 试样边缘起裂，F387 可辨贯通断口。断裂处位于标距两条横线之间，两端留在夹具中。",
+    "first_visible_separation_frame": 387
+  },
+  "unknowns": [
+    "按模拟夹口和标距坐标区分位置。断裂面简化，不能据此判定真实断裂机理。"
+  ]
+}

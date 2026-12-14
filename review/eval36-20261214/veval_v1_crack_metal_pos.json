@@ -1,0 +1,54 @@
+{
+  "id": "veval_v1_crack_metal_pos",
+  "video_sha256": "351cbf8dd3935b3ef47fa67db5b90ba20f0f291cc1111a1885c18c9da1ddd9e9",
+  "metadata_sha256": "0e95bf66068fa57e44b69a907a00e54981feb1de9921d8c33bb89f8bf7cbde17",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    43,
+    87,
+    130,
+    174,
+    217,
+    261,
+    304,
+    348,
+    391,
+    435,
+    478,
+    479,
+    499,
+    519,
+    539
+  ],
+  "video_path": "veval_v1_crack_metal_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "局部破坏但仍连接",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "opening_px": 10.09392499923706,
+    "bridge_ratio": 0.2799999992694887,
+    "visible_frames": [
+      479,
+      499,
+      519,
+      539
+    ],
+    "decoded_review": "F344 起预制缺口处出现对向开口。末帧中央仍有材料连接，未完全断开。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "模拟中央连桥宽度为原宽的约 28%。开口与连桥宽度按几何模型计算，不能据此推断真实裂纹深度。"
+  ]
+}

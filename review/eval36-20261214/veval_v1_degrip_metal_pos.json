@@ -1,0 +1,47 @@
+{
+  "id": "veval_v1_degrip_metal_pos",
+  "video_sha256": "3b971277eb3da53786eb156b913c1ab56df2796b53ae520bc2959b92f517f46a",
+  "metadata_sha256": "4f68eb634a6e8eac5b9f9d3e96d38a7610137bc9f47bbe2a6b87a8d5fde5d6f9",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_degrip_metal_pos.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "半脆半韧断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_pilot",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "release_frame": 392,
+    "decoded_review": "F386 连续，F387 标距内出现断口、载荷归零。F392 上段开始脱夹下落。F398 上段仍可辨认十条标线，随后落入接料盘，末态部分残段靠近画面下沿。",
+    "first_visible_separation_frame": 387
+  },
+  "unknowns": [
+    "回缩幅度与金属断裂机制均未经实验标定。标距内断裂可见，缺少两个断口区域的证据，不能仅凭画面确认半脆半韧。"
+  ]
+}

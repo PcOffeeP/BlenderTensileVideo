@@ -1,0 +1,54 @@
+{
+  "id": "veval_v1_lowres_crack_neg",
+  "video_sha256": "d7816390d18c779cf682ad5254c9a2f2c1bf777edd334e57a5ab1a216959762b",
+  "metadata_sha256": "6f6c531fc2bb101a93bd2b93d7352371e6f5c820c41f8fed8222e1f325413ba9",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    35,
+    71,
+    106,
+    141,
+    176,
+    212,
+    247,
+    282,
+    317,
+    353,
+    388,
+    389,
+    409,
+    429,
+    449
+  ],
+  "video_path": "veval_v1_lowres_crack_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "陶瓷",
+    "断裂结果": "未呈现破坏",
+    "单一主要破坏类别": "不适用",
+    "断裂位置": "不适用",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": null,
+    "visible_frames": [
+      389,
+      409,
+      429,
+      449
+    ],
+    "opening_px": 0,
+    "bridge_ratio": 1.0,
+    "decoded_review": "首帧即可见中段两条暗色短线，末帧仍能辨认。两侧外轮廓始终完整。",
+    "first_visible_separation_frame": null
+  },
+  "unknowns": [
+    "表面痕迹采用独立标记生成，深度没有建模。"
+  ]
+}

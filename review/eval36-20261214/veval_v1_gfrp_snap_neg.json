@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_gfrp_snap_neg",
+  "video_sha256": "999c9b1b86bc43ac5e8d59223d980b6db33c83542ea4682e33c67e4942265bc1",
+  "metadata_sha256": "bafca18e2f876a7222c3d3647ef2750132c71f7997cdc22a34e608542e9bc86d",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    49,
+    98,
+    147,
+    196,
+    245,
+    294,
+    343,
+    392,
+    441,
+    490,
+    539,
+    540,
+    560,
+    580,
+    600
+  ],
+  "video_path": "veval_v1_gfrp_snap_neg.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "复材",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "无"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 468,
+    "decoded_review": "F467 可见边缘细痕，F468 断口仍呈断续线，F469 清晰分为两段。未见层间张开。",
+    "first_visible_separation_frame": 469
+  },
+  "unknowns": [
+    "模型按脆断处理。画面可确认断开和残段形态，不能推断材料韧度。"
+  ]
+}

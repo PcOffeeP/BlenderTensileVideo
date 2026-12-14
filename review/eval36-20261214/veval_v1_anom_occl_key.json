@@ -1,0 +1,46 @@
+{
+  "id": "veval_v1_anom_occl_key",
+  "video_sha256": "d15ee2311078f81c7dc2e2b4ae785e8d9f77f2076ef9afe0f82807a3a5ccb311",
+  "metadata_sha256": "ac2ec17bd1313282a595ee77158e1ec8b87d45c6154a1ec7cf2e5f152406c3a8",
+  "visual_review": "pending",
+  "label_review": "pending",
+  "user_accepted": false,
+  "training_released": false,
+  "contact_frames": [
+    0,
+    38,
+    76,
+    114,
+    152,
+    190,
+    229,
+    267,
+    305,
+    343,
+    381,
+    419,
+    420,
+    440,
+    460,
+    480
+  ],
+  "video_path": "veval_v1_anom_occl_key.mp4",
+  "status": "candidate_review_only",
+  "expected_labels": {
+    "材料类别": "金属",
+    "断裂结果": "完全断裂",
+    "单一主要破坏类别": "脆性断裂",
+    "断裂位置": "标距内",
+    "夹持异常": "无",
+    "拍摄异常": "视频异常"
+  },
+  "independent_review": "reviewed_for_candidate",
+  "observations": {
+    "first_disconnected_frame": 387,
+    "decoded_review": "F369 至 F507 遮挡物盖住中段。模拟断开帧 F387 不可见，F508 遮挡撤去后可见贯通断口。",
+    "first_visible_separation_frame": 508
+  },
+  "unknowns": [
+    "不能从视频判定遮挡期间的精确断裂帧。"
+  ]
+}
