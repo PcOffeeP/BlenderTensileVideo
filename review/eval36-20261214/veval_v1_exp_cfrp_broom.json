@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_exp_cfrp_broom",
-  "video_sha256": "8bf9a761368700cc10b69a4cbc62a27ef5b8ef2026d2302ed447e98bf6698865",
-  "metadata_sha256": "feb0de9444f6401b08a5942fe355b13ff0ef1cd0f843dd5ce00782abc9c9d99f",
+  "video_sha256": "87e0a699af5ea12b74876f4ae1b2a517ec900b0e8986a9a8dd2e72f46983b8fa",
+  "metadata_sha256": "752ad8a86dd3bebdc7644792a5007d35d086d242770e22152f86d3c8401dfbf8",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -43,8 +43,8 @@
       460,
       480
     ],
-    "decoded_review": "F386 中段出现起裂细痕，F387 彻底断开，六层碳纤端头分叉散开成独立参差毛束并拉开清晰断距，无游离碎片。",
-    "first_visible_separation_frame": 387
+    "first_visible_separation_frame": 387,
+    "decoded_review": "F386 中段出现起裂细痕，F387 彻底断开，六层碳纤端头分叉散开成独立参差毛束并拉开清晰断距，标距线按铺层贴合无跨空连线，无游离碎片。"
   },
   "unknowns": [
     "毛束由六层独立铺层错层分叉近似，不模拟单根微米级纤维拔出。"

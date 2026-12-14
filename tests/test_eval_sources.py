@@ -138,3 +138,42 @@ def test_post_break_laminate_splay_broom_and_explosive_jagged_ends():
         n_e = len(section(s))
         low_end_zs = [v[2] for p in pieces_e[: len(pieces_e) // 2] for v in p.vertices[-n_e:]]
         assert max(low_end_zs) - min(low_end_zs) >= 0.004
+
+
+@pytest.mark.parametrize(
+    "sid",
+    [
+        "veval_v1_delam_cfrp_pos",
+        "veval_v1_delam_gfrp_pos",
+        "veval_v1_exp_cfrp_broom",
+        "veval_v1_exp_cfrp_pos",
+    ],
+)
+def test_laminate_markings_follow_plies_without_air_bridges(sid):
+    from pipeline.engines.blender_eval.specimens import markings
+
+    s = next(x for x in SOURCES if x.source_id == sid)
+    m = Motion(s)
+    n = len(section(s))
+    for idx in (0, m.post, s.total_frames - 1):
+        f = m.frame(idx)
+        pieces = {p.name: p for p in solids(m, f)}
+        marks = markings(m, f)
+        assert len(marks) == 12  # 2 gauge lines x 6 independent plies
+        for mark in marks:
+            _, line_idx, ply_idx = mark.name.split(".")
+            z_mid = sum(v[2] for v in mark.vertices) / len(mark.vertices)
+            side = (1 if s.geometry.gauge_span[int(line_idx)] > s.fracture.site_coord else -1) if f.separated else 0
+            ply = pieces[f"coupon.{side}.{ply_idx}"]
+            # Interpolate ply X span at the exact mark Z plane
+            rings = [ply.vertices[k : k + n] for k in range(0, len(ply.vertices), n)]
+            ring_zs = [sum(v[2] for v in r) / n for r in rings]
+            # Find bracketing rings around z_mid
+            j = min(range(len(ring_zs) - 1), key=lambda k: abs(0.5 * (ring_zs[k] + ring_zs[k + 1]) - z_mid))
+            z0, z1 = ring_zs[j], ring_zs[j + 1]
+            t = 0.0 if abs(z1 - z0) < 1e-9 else max(0.0, min(1.0, (z_mid - z0) / (z1 - z0)))
+            ply_x0 = (1 - t) * min(v[0] for v in rings[j]) + t * min(v[0] for v in rings[j + 1])
+            ply_x1 = (1 - t) * max(v[0] for v in rings[j]) + t * max(v[0] for v in rings[j + 1])
+            mark_x0 = min(v[0] for v in mark.vertices)
+            mark_x1 = max(v[0] for v in mark.vertices)
+            assert ply_x0 - 2e-4 <= mark_x0 < mark_x1 <= ply_x1 + 2e-4

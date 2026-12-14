@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_lowres_exp_pos",
   "video_sha256": "1332dbd39c61384abcf81477560e0b7fe83f22cf25a5cf155660b22a5cd36b45",
-  "metadata_sha256": "b15718f666ddc0e6bf8450ec0c5000504a32576dc94f1217872decb0a17a12f7",
+  "metadata_sha256": "d7f03a430234b76afc02bec7b94c95360e6bf1450c7f3698a4d1e45538494949",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -44,10 +44,15 @@
       580,
       600
     ],
-    "decoded_review": "320×640 物理 ROI 紧裁下 F467 尚连接，F468 爆发性碎裂为 22 块碎片向四周崩散，上下残端呈锯齿崩口；末态碎片稳态落于接料盘内无悬空。",
-    "first_visible_separation_frame": 468
+    "decoded_review": "320×640 物理 ROI 紧裁下 F467 中段尚连接，F468 爆发性碎裂为 22 块自由碎片向四周崩散，上下残端呈斜向锯齿脆裂崩口。终态几何支撑检查零悬空：模型测得 16 块由接料盘支撑、6 块停靠于下夹具表面，画面可见散落碎片分布于接料盘与下夹具附近。",
+    "first_visible_separation_frame": 468,
+    "terminal_support_breakdown": {
+      "tray": 16,
+      "lower_grip": 6,
+      "other": 0
+    }
   },
   "unknowns": [
-    "低画幅下可辨碎裂与落台碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
+    "碎块数量与最终支撑归属来自场景几何邻近检查（不代表接触力）。画面可辨碎裂崩散与散落残留碎片，不能逐块计量体积或反推实际冲量。"
   ]
 }

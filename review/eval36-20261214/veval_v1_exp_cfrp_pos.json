@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_exp_cfrp_pos",
-  "video_sha256": "0867663d5ebde91604de5a7088bcf7a16737f9e6725fff0ace5f6e4081ab3b14",
-  "metadata_sha256": "4edc018a13be145e18b32abd2c32272bf166425a1f555a75fa633c416a826f3d",
+  "video_sha256": "ce4f01f5a1ccd4669b3118c2c9d979a80897a89408d08229f4ea1bfa4382237f",
+  "metadata_sha256": "3d5da84d40dfe2d9cac42045807f93c950fc916b5a5f8100cef89cad95fea647",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -43,10 +43,15 @@
       460,
       480
     ],
-    "decoded_review": "F386 中段尚连接，F387 爆发性碎裂为 22 块自由碎片向四周崩散，上下残端呈参差纤维锯齿断口；F420 至 F480 碎片稳态落于接料盘内无悬空。",
-    "first_visible_separation_frame": 387
+    "first_visible_separation_frame": 387,
+    "terminal_support_breakdown": {
+      "tray": 16,
+      "lower_grip": 6,
+      "other": 0
+    },
+    "decoded_review": "F386 中段尚连接，F387 爆发性碎裂为 22 块自由碎片向四周崩散，上下残端呈参差纤维锯齿断口。终态几何支撑检查零悬空：模型测得 16 块由接料盘支撑、6 块停靠于下夹具表面，画面可见散落碎片分布于接料盘与下夹具附近。"
   },
   "unknowns": [
-    "碎块数量来自场景。画面可辨高能碎裂、参差断口与落台残留碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
+    "碎块数量与最终支撑归属来自场景几何邻近检查（不代表接触力）。画面可辨碎裂崩散与散落残留碎片，不能逐块计量体积或反推实际冲量。"
   ]
 }

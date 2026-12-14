@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_crack_metal_pos",
   "video_sha256": "94b0447bb11dd6de435c24a99862bd43fa1d77f16b33f8372d7f5e5dfcebc857",
-  "metadata_sha256": "f471850a80a2d88fdb2dd1bd2e8f153a77727be3fae361dab181b6fb3c1aee61",
+  "metadata_sha256": "d8e9426b7dc86373887defd590d2f46afa238f1d677bd5d944e049693c05bc67",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -45,8 +45,10 @@
       519,
       539
     ],
-    "decoded_review": "F344 起预制缺口处出现清晰锐利双侧张开裂口，表面厚度过渡平滑无假横缝；末帧中央仍保留约 28% 材料连桥，未完全断开。",
-    "first_visible_separation_frame": null
+    "decoded_review": "F344（11.466667 s）起预制缺口处出现清晰锐利双侧张开裂口（F348 起开口显著），表面厚度过渡平滑无假横缝；末帧中央仍保留约 28% 材料连桥，未完全断开。",
+    "first_visible_separation_frame": null,
+    "first_crack_frame": 344,
+    "first_visible_crack_frame": 348
   },
   "unknowns": [
     "模拟中央连桥宽度为原宽的约 28%。开口与连桥宽度按几何模型计算，不能据此推断真实裂纹深度。"
