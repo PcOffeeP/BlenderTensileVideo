@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_delam_gfrp_pos",
-  "video_sha256": "f4e91c95ec016f24c5337ac0f14f580aa378dd756b958996c7accc50ce4d4654",
-  "metadata_sha256": "4d370c54dd27ff2aff7531ee65ddf29f03294f8f53fb85668d8f9583586c037c",
+  "video_sha256": "78a46f1c7c526c24bfa57276afb91502aa5c0442cb40cb9fc974131416e6c367",
+  "metadata_sha256": "ce49dd4b71cee76bd4d769241a02b23ce6041b2c22e952ecf2ca02cbcb199213",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -37,19 +37,19 @@
   "independent_review": "reviewed_for_candidate",
   "observations": {
     "first_disconnected_frame": 468,
-    "opening_px": 4.707555770874023,
+    "opening_px": 4.31788444519043,
     "visible_frames": [
       540,
       560,
       580,
       600
     ],
-    "decoded_review": "F461 层间张开，模拟载荷从 0.985 降到 0.807，随后回升到 0.900。F467 主裂纹出现，F468 模型断开并卸载，F469 可辨贯通间隙。",
-    "first_visible_separation_frame": 469,
+    "decoded_review": "F461 六层界面先剥离张开，模拟载荷从 0.985 降到 0.807 后回升至 0.900。F467 主裂纹出现，F468 彻底断开并卸载，六层玻纤呈参差帚状外翻回缩，断口间距清晰。",
+    "first_visible_separation_frame": 468,
     "first_main_crack_frame": 467,
     "first_delamination_frame": 461
   },
   "unknowns": [
-    "为使层间间隙可见，模型将六层横向张开幅度放大。不能从弯曲形态量取局部材料应变。"
+    "为使层间间隙与参差纤维崩开可见，模型将六层张开与悬臂外翻幅度适度放大。不能从弯曲形态量取局部材料应变。"
   ]
 }

@@ -91,15 +91,16 @@ class Debris:
             rb.use_deactivation = True
             if not drop:
                 # Small convex shards on the steel tray need damping and a
-                # longer contact solve to suppress persistent rocking.
-                rb.linear_damping = 0.73
-                rb.angular_damping = 0.94
+                # longer contact solve to suppress persistent rocking while
+                # preserving energetic radial scatter on release.
+                rb.linear_damping = 0.58
+                rb.angular_damping = 0.92
                 rb.deactivate_linear_velocity = 0.15
                 rb.deactivate_angular_velocity = 3.0
-                rb.friction = 0.8
-                rb.restitution = 0.04
+                rb.friction = 0.85
+                rb.restitution = 0.06
             velocity = Vector(
-                (rng.uniform(-0.72, 0.72), rng.uniform(-0.58, 0.58), rng.uniform(-0.32, 0.42))
+                (rng.uniform(-1.18, 1.18), rng.uniform(-0.52, 0.52), rng.uniform(-0.22, 0.62))
             )
             if drop:
                 velocity = Vector((0.53, -0.18, -0.16))

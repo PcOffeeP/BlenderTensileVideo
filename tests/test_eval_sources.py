@@ -100,3 +100,41 @@ def test_reject_insufficient_rod_gap():
         with pytest.raises(ValueError, match="projected gap"):
             check_projected_gap({"terminal_gap_px": value})
     assert check_projected_gap({"terminal_gap_px": 2.0}) == 2.0
+
+
+def test_post_break_laminate_splay_broom_and_explosive_jagged_ends():
+    by_id = {s.source_id: s for s in SOURCES}
+
+    # 1. A07 delamination: post-break halves separate cleanly with staggered ply tips & wider splay
+    for sid in ("veval_v1_delam_cfrp_pos", "veval_v1_delam_gfrp_pos"):
+        s = by_id[sid]
+        m = Motion(s)
+        f_end = m.frame(s.total_frames - 1)
+        pieces = solids(m, f_end)
+        low_tips = [max(v[2] for v in p.vertices) for p in pieces[:6]]
+        up_tips = [min(v[2] for v in p.vertices) for p in pieces[6:]]
+        assert min(up_tips) - max(low_tips) >= 0.04
+        assert max(low_tips) - min(low_tips) >= 0.02
+        # Outer plies flare wider than original coupon width
+        xs = [v[0] for p in pieces for v in p.vertices]
+        assert max(xs) - min(xs) > s.geometry.width_or_diameter * 1.8
+
+    # 2. A10 cfrp_broom: 6 plies separate into distinct staggered tufts with zero free shards
+    broom = by_id["veval_v1_exp_cfrp_broom"]
+    m_b = Motion(broom)
+    pieces_b = solids(m_b, m_b.frame(broom.total_frames - 1))
+    low_b = pieces_b[:6]
+    up_b = pieces_b[6:]
+    assert min(min(v[2] for v in p.vertices) for p in up_b) - max(max(v[2] for v in p.vertices) for p in low_b) >= 0.025
+    n = len(section(broom))
+    end_xs = [(min(v[0] for v in p.vertices[-n:]), max(v[0] for v in p.vertices[-n:])) for p in low_b]
+    assert all(b_lo > a_hi + 0.005 for (_, a_hi), (b_lo, _) in zip(end_xs, end_xs[1:]))
+
+    # 3. A10 explosive stubs: fracture ends are jagged/staggered rather than knife-flat planes
+    for sid in ("veval_v1_exp_cfrp_pos", "veval_v1_exp_cer_pos", "veval_v1_lowres_exp_pos"):
+        s = by_id[sid]
+        m_e = Motion(s)
+        pieces_e = solids(m_e, m_e.frame(s.total_frames - 1))
+        n_e = len(section(s))
+        low_end_zs = [v[2] for p in pieces_e[: len(pieces_e) // 2] for v in p.vertices[-n_e:]]
+        assert max(low_end_zs) - min(low_end_zs) >= 0.004

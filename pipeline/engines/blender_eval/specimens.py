@@ -55,10 +55,21 @@ def _piece(m, f, grid, side, layer, layers):
     thickness = s.geometry.thickness or width
     center = s.fracture.site_coord
     origins = _origins(s)
+    end_z = grid[-1] if side < 0 else (grid[0] if side > 0 else None)
+    # Staggered per-ply recoil lengths for realistic fibrous delamination & brooming separation.
+    delam_stagger = (0.048, 0.028, 0.058, 0.032, 0.064, 0.038)
+    broom_stagger = (0.038, 0.018, 0.048, 0.024, 0.054, 0.028)
+    exp_stagger = (0.024, 0.008, 0.030, 0.012, 0.026, 0.006)
+    free_span = max(1e-6, (end_z + m.half) if side < 0 else ((m.half - end_z) if side > 0 else 1.0))
     rings = []
     for z in grid:
         axial, scale = m.point(z, f, side)
         profile = section(s)
+        u = 0.0
+        if side < 0 and z > -m.half:
+            u = min(1.0, max(0.0, (z + m.half) / free_span))
+        elif side > 0 and z < m.half:
+            u = min(1.0, max(0.0, (m.half - z) / free_span))
         ring = []
         for x, y in profile:
             # For laminates the camera views the cut edge. Stack across X so
@@ -75,27 +86,64 @@ def _piece(m, f, grid, side, layer, layers):
                 else:
                     sign = -1 if z < center else 1
                     x0 -= sign * width * 0.86 * f.crack * ((1 + sign * across) / 2)
-            if side and z == center:
+            if side and z == end_z:
                 # The same two mating surfaces are translated apart, never mirrored.
                 if s.fracture.surface_morphology == "曲折锯齿":
                     zz += 0.0025 * sin(13 * x + 5 * y)
                 elif s.archetype == "A10" and s.variant == "neg" and s.material.family == "陶瓷":
                     # Shallow, continuous facet in the single-origin ceramic control.
                     zz += 0.0035 * (1 - abs(x + 0.18))
-                elif s.material.family == "复材":
+                elif s.material.family == "复材" and not (f.delamination or s.source_id.endswith("cfrp_broom") or s.positive("A10")):
                     zz += 0.0015 * sin(17 * x + layer)
+            if s.positive("A10") and side and u > 0:
+                # Jagged splintered / shattered residual stubs instead of flat knife-cut ends.
+                if layers > 1:
+                    ply_i = layer if side < 0 else (layers - 1 - layer)
+                    zz += side * (
+                        exp_stagger[ply_i] * f.release * (u ** 1.45)
+                        + 0.0055 * (u ** 3) * (0.55 + 0.45 * sin(13 * x + 2.1 * layer))
+                    )
+                    x0 += (layer - (layers - 1) / 2) * 0.009 * f.release * (u ** 2.1)
+                    y0 += (1 if (layer + (1 if side > 0 else 0)) % 2 == 0 else -1) * 0.004 * f.release * (u ** 2.1)
+                else:
+                    zz += side * (
+                        0.008 * f.release * (u ** 1.5)
+                        + 0.0085 * (u ** 3) * (0.55 + 0.45 * sin(9 * x + 3 * y + (1.2 if side > 0 else 0.0)))
+                    )
             if layers > 1 and f.delamination:
                 distance = 2 * abs(z - center) / s.fracture.debond_length
-                # The separated tips stay apart. The outer plies bend back
-                # into the bonded section over a shorter transition.
-                falloff = smooth(1 - distance ** (2 + 0.4 * abs(layer - 2.5)))
+                # Pre-break: layered interlaminar peeling with slight natural ply asymmetry while keeping
+                # strict X monotonicity across all 6 plies and >= 3 px projected gaps.
+                ply_dist = abs(layer - (layers - 1) / 2)
+                falloff = smooth(1 - distance ** (1.85 + 0.35 * ply_dist))
                 offset = (layer - (layers - 1) / 2) * f.delamination * falloff * s.fracture.debond_opening
+                if side:
+                    # Post-break: smooth cantilevered fibrous splay + staggered ply recoil so the two halves
+                    # visibly snap apart into flared, jagged laminate strips instead of a closed lantern.
+                    ply_i = layer if side < 0 else (layers - 1 - layer)
+                    splay = f.release * (u ** 1.65)
+                    offset = (layer - (layers - 1) / 2) * (
+                        s.fracture.debond_opening * 0.40 * falloff
+                        + (s.fracture.debond_opening * 0.95 + 0.016) * splay
+                    )
+                    y0 += (1 if (layer + (1 if side > 0 else 0)) % 2 == 0 else -1) * 0.011 * splay * (0.45 + 0.28 * ply_dist)
+                    zz += side * (
+                        delam_stagger[ply_i] * f.release * (u ** 1.4)
+                        + 0.0075 * f.release * (u ** 3) * (0.55 + 0.45 * sin(14 * x + 2.1 * layer))
+                    )
+                else:
+                    y0 += (1 if layer % 2 == 0 else -1) * 0.0035 * f.delamination * falloff * (0.3 + 0.3 * ply_dist)
                 x0 += offset
-            if s.source_id.endswith("cfrp_broom") and side:
-                # Short attached fibre tips, no free bodies.
-                falloff = smooth(1 - abs(z - center) / 0.10)
-                zz += side * 0.003 * falloff * (1 + cos(16 * x + layer))
-                x0 += across * 0.015 * falloff
+            if s.source_id.endswith("cfrp_broom") and side and u > 0:
+                # Independent splayed fibrous broom tufts with staggered tip lengths, zero free shards.
+                ply_i = layer if side < 0 else (layers - 1 - layer)
+                splay = f.release * (u ** 1.85)
+                x0 += (layer - (layers - 1) / 2) * 0.017 * splay + across * 0.005 * splay
+                y0 += (1 if (layer + (1 if side > 0 else 0)) % 2 == 0 else -1) * 0.009 * splay
+                zz += side * (
+                    broom_stagger[ply_i] * f.release * (u ** 1.4)
+                    + 0.0065 * f.release * (u ** 3) * (0.55 + 0.45 * cos(16 * x + 1.9 * layer))
+                )
             ring.append((x0 * scale, y0 * scale, zz))
         rings.append(ring)
     return loft(f"coupon.{side}.{layer}", rings)
@@ -122,20 +170,23 @@ def _bridge(m, f):
         def add(x, dz):
             path.append((sign * x, zc + sign * dz))
 
-        add(width, -0.035)
+        add(width, -0.016)
         add(width * notch, -mouth)
         add(tip, 0)
         add(width * notch, mouth)
-        add(width, 0.035)
+        add(width, 0.016)
         for z in (m.half, edge):
             axial, stretch = m.point(sign * z, f)
             path.append((sign * half * stretch, axial))
     thickness = s.geometry.thickness
-    # XZ counterclockwise faces point towards -Y. Extrude towards -Y.
+    # XZ counterclockwise faces point towards -Y. Extrude towards -Y with smooth thickness transition.
     return loft(
         "coupon.bridge",
         [
-            [(x, y * (scale if abs(z - zc) < 0.05 else 1), z) for x, z in path]
+            [
+                (x, y * (1 + (scale - 1) * smooth(1 - abs(z - zc) / 0.05)), z)
+                for x, z in path
+            ]
             for y in (thickness / 2, -thickness / 2)
         ],
     )

@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_lowres_crack_pos",
-  "video_sha256": "181bb73416df6b623f27a45d249cd457b48aa479c574c6038bad1425e457d984",
-  "metadata_sha256": "5cedf9d754edc9f74b037ba1ceecb433e24f51acfccbe6b5380b63e33a4266c2",
+  "video_sha256": "a0e619580f38ed455d66d7d642440a277de6d185574ffb0c6479f9dd8daa151c",
+  "metadata_sha256": "2810a7ee0a6ffdcde684762abf64e832223cbfe74b85f3d493bbe9cd94722b50",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -37,7 +37,7 @@
   "independent_review": "reviewed_for_candidate",
   "observations": {
     "first_disconnected_frame": null,
-    "opening_px": 8.690032958984375,
+    "opening_px": 8.689994812011719,
     "bridge_ratio": 0.2799999992694887,
     "visible_frames": [
       389,
@@ -45,7 +45,7 @@
       429,
       449
     ],
-    "decoded_review": "F278 起两侧边缘出现对向开口。末帧中央仍有材料连接，未完全断开。",
+    "decoded_review": "320×640 物理 ROI 紧裁下 F243 起两侧出现清晰锐利对向张开裂口，无表面厚度阶跃横缝；末帧中央仍保留约 28% 材料连桥，未完全断开。",
     "first_visible_separation_frame": null
   },
   "unknowns": [

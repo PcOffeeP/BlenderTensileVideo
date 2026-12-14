@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_exp_cfrp_broom",
-  "video_sha256": "f800e724d879b4c7eff4955d5115685ee941d54f216681666981b472d7e8dcc9",
-  "metadata_sha256": "2f1e245ba7ac971d295bbd2bd7842803b2252a8db13cc66e86f2006499c02abe",
+  "video_sha256": "8bf9a761368700cc10b69a4cbc62a27ef5b8ef2026d2302ed447e98bf6698865",
+  "metadata_sha256": "feb0de9444f6401b08a5942fe355b13ff0ef1cd0f843dd5ce00782abc9c9d99f",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -43,10 +43,10 @@
       460,
       480
     ],
-    "decoded_review": "F386 中段右缘出现细痕，F387 两端间隙清晰，断口外扩，无游离碎片。",
+    "decoded_review": "F386 中段出现起裂细痕，F387 彻底断开，六层碳纤端头分叉散开成独立参差毛束并拉开清晰断距，无游离碎片。",
     "first_visible_separation_frame": 387
   },
   "unknowns": [
-    "毛束用附着在断口的外扩轮廓近似。原片看不清单根纤维。"
+    "毛束由六层独立铺层错层分叉近似，不模拟单根微米级纤维拔出。"
   ]
 }

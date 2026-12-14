@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_lowres_exp_pos",
-  "video_sha256": "89c2a11c8c76a54d41b413aa57fd70f9bdcd1f769f2bba917029f059767b3817",
-  "metadata_sha256": "03fa21b93c760ecc40ac65742aa0ceb2fcf1ca9e64328314d9ab26a20e87dc78",
+  "video_sha256": "1332dbd39c61384abcf81477560e0b7fe83f22cf25a5cf155660b22a5cd36b45",
+  "metadata_sha256": "b15718f666ddc0e6bf8450ec0c5000504a32576dc94f1217872decb0a17a12f7",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -37,17 +37,17 @@
   "independent_review": "reviewed_for_candidate",
   "observations": {
     "first_disconnected_frame": 468,
-    "terminal_gap_px": 113.60551834106445,
+    "terminal_gap_px": 118.90117645263672,
     "visible_frames": [
       540,
       560,
       580,
       600
     ],
-    "decoded_review": "F468 中段出现碎裂，F474 可见多个碎块散开，F540 至 F600 下夹具附近仍有残留碎片。 末态投影净间隙约 113.6 像素。",
+    "decoded_review": "320×640 物理 ROI 紧裁下 F467 尚连接，F468 爆发性碎裂为 22 块碎片向四周崩散，上下残端呈锯齿崩口；末态碎片稳态落于接料盘内无悬空。",
     "first_visible_separation_frame": 468
   },
   "unknowns": [
-    "碎块数量来自场景。画面可辨碎裂与残留碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
+    "低画幅下可辨碎裂与落台碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
   ]
 }

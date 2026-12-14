@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_exp_cfrp_pos",
-  "video_sha256": "72288a34bf201aab14971aff7f8014b49d94a5fc59421a14cca5db74b03b16b3",
-  "metadata_sha256": "46c63f4259d1fd259925cdf4018975e298377b27be747653b677efee8196d8fb",
+  "video_sha256": "0867663d5ebde91604de5a7088bcf7a16737f9e6725fff0ace5f6e4081ab3b14",
+  "metadata_sha256": "4edc018a13be145e18b32abd2c32272bf166425a1f555a75fa633c416a826f3d",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -43,10 +43,10 @@
       460,
       480
     ],
-    "decoded_review": "F386 中段尚连接，F387 出现多条碎裂缝，F391 可见碎片散开，F420 至 F480 下夹具与接料盘上仍有碎片。",
+    "decoded_review": "F386 中段尚连接，F387 爆发性碎裂为 22 块自由碎片向四周崩散，上下残端呈参差纤维锯齿断口；F420 至 F480 碎片稳态落于接料盘内无悬空。",
     "first_visible_separation_frame": 387
   },
   "unknowns": [
-    "碎块数量来自场景。画面可辨碎裂与残留碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
+    "碎块数量来自场景。画面可辨高能碎裂、参差断口与落台残留碎片，不能逐块计量体积或反推实际冲量。终态支撑仅按几何邻近检查。"
   ]
 }

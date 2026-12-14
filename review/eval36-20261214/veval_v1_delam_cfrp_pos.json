@@ -1,7 +1,7 @@
 {
   "id": "veval_v1_delam_cfrp_pos",
-  "video_sha256": "fa6edf04e8ac81a175ad0fb0e974c050148902e3cfea9d720401f70209c6df68",
-  "metadata_sha256": "89f4adedb690c9c80c2feb543818f4358d4a9ce3d0fa26dd813f849199d9a48d",
+  "video_sha256": "482a39da513505a2b426d640d9dc23dad963fee003957f5f0402169aad1aa1f5",
+  "metadata_sha256": "d11b3cdaadc670d377bd82b388ceeff19f6d9c979c28d08b60b6272877694c9b",
   "visual_review": "pending",
   "label_review": "pending",
   "user_accepted": false,
@@ -37,19 +37,19 @@
   "independent_review": "reviewed_for_candidate",
   "observations": {
     "first_disconnected_frame": 387,
-    "opening_px": 3.3055686950683594,
+    "opening_px": 3.2985591888427734,
     "visible_frames": [
       420,
       440,
       460,
       480
     ],
-    "decoded_review": "F380 分层张开，模拟载荷从 0.981 降到 0.804，再回升到 0.900。F386 主裂纹出现，F387 模型断开并卸载，F388 可辨横向贯通断口。",
-    "first_visible_separation_frame": 388,
+    "decoded_review": "F380 六层界面先剥离张开，模拟载荷从 0.981 降到 0.804 后回升至 0.900。F386 主裂纹出现，F387 彻底断开并卸载，各铺层呈参差纤维帚状外翻回缩，断口间距清晰。",
+    "first_visible_separation_frame": 387,
     "first_main_crack_frame": 386,
     "first_delamination_frame": 380
   },
   "unknowns": [
-    "为使层间间隙可见，模型将六层横向张开幅度放大。不能从弯曲形态量取局部材料应变。"
+    "为使层间间隙与参差纤维崩开可见，模型将六层张开与悬臂外翻幅度适度放大。不能从弯曲形态量取局部材料应变。"
   ]
 }
