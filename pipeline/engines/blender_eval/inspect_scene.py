@@ -84,7 +84,7 @@ def _check_debris(lab):
 
 
 def _layer_edges(lab, frame):
-    """Measure paired +X corners on the two facing layers of each open interface."""
+    """Measure clear projected gaps including both front and rear faces."""
     m = lab.motion
     n = len(section(m.s))
     gaps = []
@@ -101,10 +101,13 @@ def _layer_edges(lab, frame):
                 start = 0 if side > 0 else len(verts) - n
             else:
                 start = min(range(0, len(verts), n), key=lambda j: abs(verts[j].co.z - point))
-            edge.append(tuple(layer.matrix_world @ verts[start + j].co for j in (n // 2 - 1, n // 2)))
-        for (_, back), (front, _) in itertools.pairwise(edge):
-            gaps.append(front.y - back.y)
-            widths.append(abs(project(lab.scene, front)[0] - project(lab.scene, back)[0]))
+            ring = [layer.matrix_world @ verts[start + j].co for j in range(n)]
+            xs = [p.x for p in ring]
+            px = [project(lab.scene, p)[0] for p in ring]
+            edge.append((min(xs), max(xs), min(px), max(px)))
+        for left, right in itertools.pairwise(edge):
+            gaps.append(right[0] - left[1])
+            widths.append(right[2] - left[3])
     require(min(gaps) > 0 and min(widths) >= 3, "insufficient projected layer gap")
     return min(gaps), min(widths)
 
@@ -138,6 +141,8 @@ def inspect_source(s, sources):
             checks = sorted(
                 {0, anchor - 1, anchor, min(s.total_frames - 1, anchor + 20), s.total_frames - 1}
             )
+            if s.archetype == "A07":
+                checks = sorted(set(checks) | {m.onset - 1, m.onset})
             observations = []
             for i in checks:
                 frame = lab.pose(i)

@@ -61,8 +61,11 @@ def _piece(m, f, grid, side, layer, layers):
         profile = section(s)
         ring = []
         for x, y in profile:
-            x0 = x * width / 2
-            y0 = thickness * ((layer + (1 + y) / 2) / layers - 0.5)
+            # For laminates the camera views the cut edge. Stack across X so
+            # every ply and interface remains visible when the free ends peel.
+            x0 = width * ((layer + (1 + x) / 2) / layers - 0.5)
+            across = 2 * x0 / width
+            y0 = thickness * y / 2
             zz = axial
             if not side and f.crack and z in origins:
                 # The initiating slit tapers to a ligament on the opposite edge.
@@ -71,7 +74,7 @@ def _piece(m, f, grid, side, layer, layers):
                     x0 *= 1 - 0.86 * f.crack
                 else:
                     sign = -1 if z < center else 1
-                    x0 -= sign * width * 0.86 * f.crack * ((1 + sign * x) / 2)
+                    x0 -= sign * width * 0.86 * f.crack * ((1 + sign * across) / 2)
             if side and z == center:
                 # The same two mating surfaces are translated apart, never mirrored.
                 if s.fracture.surface_morphology == "曲折锯齿":
@@ -82,15 +85,17 @@ def _piece(m, f, grid, side, layer, layers):
                 elif s.material.family == "复材":
                     zz += 0.0015 * sin(17 * x + layer)
             if layers > 1 and f.delamination:
-                falloff = smooth(1 - 2 * abs(z - center) / s.fracture.debond_length)
+                distance = 2 * abs(z - center) / s.fracture.debond_length
+                # The separated tips stay apart. The outer plies bend back
+                # into the bonded section over a shorter transition.
+                falloff = smooth(1 - distance ** (2 + 0.4 * abs(layer - 2.5)))
                 offset = (layer - (layers - 1) / 2) * f.delamination * falloff * s.fracture.debond_opening
-                y0 += offset
-                x0 += offset * 1.5
+                x0 += offset
             if s.source_id.endswith("cfrp_broom") and side:
                 # Short attached fibre tips, no free bodies.
                 falloff = smooth(1 - abs(z - center) / 0.10)
                 zz += side * 0.003 * falloff * (1 + cos(16 * x + layer))
-                x0 += x * 0.015 * falloff
+                x0 += across * 0.015 * falloff
             ring.append((x0 * scale, y0 * scale, zz))
         rings.append(ring)
     return loft(f"coupon.{side}.{layer}", rings)

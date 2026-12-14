@@ -2,15 +2,18 @@
 
 import json
 import time
+from dataclasses import asdict
+from math import ceil
 from pathlib import Path
 
 import bpy
 
 from pipeline.assets.eval_assets.rig import link
-from pipeline.engines.schedule import schedule
+from pipeline.engines.schedule import schedule, slow_prefix
 from pipeline.schema.parameters import require
 from pipeline.schema.samplers import build_eval_plan
 
+from .evidence import bake_shards, measure_coupon
 from .scene import laboratory, project
 
 
@@ -51,7 +54,6 @@ def generate(source_id, output):
     """Yield after each rendered frame so an interactive Blender can remain responsive."""
     plan = build_eval_plan()
     s = next(x for x in plan if x.source_id == source_id)
-    require(s.archetype in ("A11", "A12", "A14"), "unsupported pilot")
     dest = Path(output) / s.source_id
     dest.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
@@ -62,14 +64,19 @@ def generate(source_id, output):
         cfg.compression = 15
         scale = abs(project(scene, (0, 0, 0.5))[1] - project(scene, (0, 0, -0.5))[1])
         poses = {}
-        if lab.debris:
+        shards, matrices, stats = [], {}, {}
+        if s.positive("A10"):
+            shards, matrices, stats = bake_shards(lab)
+        elif lab.debris:
             proxy, paint, poses = _bake(lab)
         end = _settled(poses) if poses else None
         if s.archetype == "A14":
             end = min(m.post + 4 * m.fps + 1, s.total_frames - 1)
+        elif m.post is not None and not (shards or poses):
+            end = min(m.post + ceil(m.fps * s.post.motion_damping), s.total_frames - 1)
         plan_frames = schedule(m, scale, settled_from=end)
         indices = {i for i in plan_frames.indices if i == 0 or i > m.start}
-        if s.timeline.duration_s >= 60:
+        if slow_prefix(m):
             indices.add(m.start)
         rows = []
         seconds = 0.0
@@ -85,9 +92,13 @@ def generate(source_id, output):
                 scene.view_layers[0].update()
                 marks = [o for o in scene.objects if o.name.startswith("paint.") and not o.hide_render]
                 require(len(marks) == 10 and all(o.active_material == lab.mats["ink"] for o in marks), "ink")
-            coupons = [o for o in lab.dynamic if o.name.startswith("coupon.")]
-            connected = len(coupons) == 1 and coupons[0].name.startswith("coupon.0.")
-            require(connected != f.separated, "mesh connectivity")
+            if shards:
+                for j, obj in enumerate(shards):
+                    obj.hide_render = not f.separated
+                    if f.separated:
+                        obj.matrix_world = matrices[i][j]
+                scene.view_layers[0].update()
+            connected = measure_coupon(lab, f, stats)
             rows.append([*lab.roi_observation(f), f.neck_ratio, connected])
             if i not in indices:
                 continue
@@ -99,6 +110,9 @@ def generate(source_id, output):
             yield i
         report = {
             "id": s.source_id,
+            "configuration": asdict(s),
+            "measurements": stats,
+            "projected_scale": scale,
             "render_seconds": seconds,
             "elapsed_seconds": time.monotonic() - started,
             "render_indices": sorted(indices),

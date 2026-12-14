@@ -5,6 +5,7 @@ from dataclasses import asdict
 from math import isfinite
 
 from generator.export_video_labels import annotation_row
+from pipeline.engines.mechanics import first_event
 from pipeline.gates.telemetry_audit import anomaly_spans
 from pipeline.schema.parameters import require
 
@@ -56,9 +57,15 @@ def records(s, timestamps, *, cuts, roi, neck_ratios, dual_region_evidence=False
     """Return upstream metadata, the legacy 28-column row and the streaming timeline."""
     s.validate()
     pts = decode_table(s, timestamps)
-    fps, count = s.imaging.fps, s.total_frames
+    count = s.total_frames
     require(cuts and all(type(i) is int and 0 <= i < count for i in cuts), "cuts")
     spans = anomaly_spans(s, pts, roi)
+    return _records_from_spans(s, pts, cuts, spans, neck_ratios, dual_region_evidence)
+
+
+def _records_from_spans(s, pts, cuts, spans, neck_ratios, dual_region_evidence):
+    """Format records for comparison or for export after the caller validates ROI telemetry."""
+    fps, count = s.imaging.fps, s.total_frames
     t, e = s.timeline, s.fracture
     post = None if t.final_separation_s is None else round(t.final_separation_s * fps)
     pre = None if post is None else post - 1
@@ -67,6 +74,7 @@ def records(s, timestamps, *, cuts, roi, neck_ratios, dual_region_evidence=False
         onset_frame = post - e.progression_frames
     else:
         onset_frame = None if t.first_crack_s is None else round(t.first_crack_s * fps)
+    onset_frame = first_event(s, onset_frame)
     onset = None if onset_frame is None else pts[onset_frame]
     require(onset is None or onset > t.load_start_s, "onset before loading after quantization")
     require(len(neck_ratios) == count, "neck count")

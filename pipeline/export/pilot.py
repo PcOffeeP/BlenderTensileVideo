@@ -4,10 +4,13 @@ import csv
 import hashlib
 import json
 import subprocess
+from dataclasses import asdict
+from math import ceil, isfinite
 from pathlib import Path
 
 from pipeline.engines.mechanics import Motion
 from pipeline.schema.parameters import require
+from pipeline.engines.schedule import schedule, slow_prefix
 
 from .eval_source import assemble, probe_video, verify_downstream
 
@@ -19,6 +22,17 @@ def frame_plan(s, capture):
     require(indices == sorted(set(indices)) and indices[-1] < s.total_frames, "frame order")
     m = Motion(s)
     stop = capture["static_start"]
+    if "configuration" in capture:
+        require(capture["configuration"] == json.loads(json.dumps(asdict(s))), "configuration changed")
+    if s.archetype not in ("A11", "A12", "A14"):
+        if stop is not None:
+            require(m.post is not None and not s.positive("A10"), "unsafe static tail")
+            require(stop >= m.post + ceil(m.fps * s.post.motion_damping), "moving tail")
+        scheduled = schedule(m, capture["projected_scale"], settled_from=stop).indices
+        expected = [i for i in scheduled if i == 0 or i > m.start]
+        if slow_prefix(m):
+            expected.insert(1, m.start)
+        require(indices == expected, "unverified render schedule")
     require(indices[-1] == (s.total_frames - 1 if stop is None else stop), "missing tail")
     require(stop is None or stop > max(m.stop, m.post or 0), "premature hold")
     if stop is not None and stop < s.total_frames - 1:
@@ -34,7 +48,7 @@ def frame_plan(s, capture):
     dynamic = max(0, start - 3 * m.fps)
     for a, b in zip(indices, indices[1:]):
         if b > a + 1 and b > m.start + 1:
-            require(s.timeline.duration_s >= 60 and b <= dynamic and b - a <= 10, "unsafe blend")
+            require(slow_prefix(m) and b <= dynamic and b - a <= 10, "unsafe blend")
         for i in range(a, b):
             yield a, b, 0.0 if i <= m.start else (i - a) / (b - a)
     for _ in range(indices[-1], s.total_frames):
@@ -79,6 +93,12 @@ def encode(s, frames, dest):
     return probe_video(s, path)
 
 
+def check_projected_gap(measurements):
+    gap = measurements.get("terminal_gap_px")
+    require(type(gap) in (float, int) and isfinite(gap) and gap >= 2.0, "missing projected gap")
+    return gap
+
+
 def inspect_pilot(s, frames, dest, sampler, derive, *, visible_frames=()):
     """Run after inspecting decoded images. Supply observed slip frames explicitly."""
     frames, dest = Path(frames), Path(dest)
@@ -91,6 +111,25 @@ def inspect_pilot(s, frames, dest, sampler, derive, *, visible_frames=()):
     require(len(rows) == len(pts), "capture length")
     disconnected = next((i for i, r in enumerate(rows) if not r[4]), None)
     evidence = {"first_disconnected_frame": disconnected}
+    stats = capture.get("measurements", {})
+    if s.post.machine_stop_rule == "延迟续行停止":
+        evidence["terminal_gap_px"] = check_projected_gap(stats)
+    if s.archetype in ("A07", "A09", "A10"):
+        evidence.update({k: v for k, v in stats.items() if k != "open_frames"})
+        evidence["visible_frames"] = list(visible_frames)
+        require(all(0 <= i < len(pts) for i in visible_frames), "invalid observation")
+        if s.archetype == "A09":
+            evidence["connected"] = all(r[4] for r in rows)
+            if s.variant == "neg":
+                evidence.update(opening_px=0, bridge_ratio=1.0, scratch_visible=bool(visible_frames))
+            else:
+                require(set(visible_frames) <= set(stats["open_frames"]), "bridge not yet visible")
+        elif s.archetype == "A10":
+            require(all(i >= m.post for i in visible_frames), "pre-break shard observation")
+            if s.variant == "neg":
+                evidence.update(free_shard_count=0, snap_or_broom_visible=bool(visible_frames))
+        else:
+            require(all(i >= m.onset for i in visible_frames), "pre-event observation")
     if s.archetype == "A11":
         f = m.frame(m.stop)
         visible_frames = tuple(visible_frames)
@@ -108,7 +147,7 @@ def inspect_pilot(s, frames, dest, sampler, derive, *, visible_frames=()):
         s, pts, roi=[r[:3] for r in rows], neck_ratios=[r[3] for r in rows], evidence=evidence
     )
     count = verify_downstream(timeline, pts, sampler, derive)
-    meta["capture"] = {k: v for k, v in capture.items() if k not in ("rows", "poses")}
+    meta["capture"] = {k: v for k, v in capture.items() if k not in ("rows", "poses", "measurements", "configuration")}
     meta["capture"]["interpolation"] = "linear RGB for slow loading; hold idle and settled frames"
     meta["observations"].update(evidence)
     meta["decoded_cut_checks"] = count

@@ -63,7 +63,7 @@ class Debris:
                 body(scene, obj, "PASSIVE")
         world = scene.rigidbody_world
         world.substeps_per_frame = m.s.imaging.substeps_per_frame
-        world.solver_iterations = 20
+        world.solver_iterations = 20 if drop else 40
         # The world remains at rest until the two kinematic priming frames.
         world.point_cache.frame_start = self.post - 2
         world.point_cache.frame_end = m.s.total_frames
@@ -89,6 +89,15 @@ class Debris:
             rb.linear_damping = 0.58 if drop else 0.45
             rb.angular_damping = 0.65
             rb.use_deactivation = True
+            if not drop:
+                # Small convex shards on the steel tray need damping and a
+                # longer contact solve to suppress persistent rocking.
+                rb.linear_damping = 0.73
+                rb.angular_damping = 0.94
+                rb.deactivate_linear_velocity = 0.15
+                rb.deactivate_angular_velocity = 3.0
+                rb.friction = 0.8
+                rb.restitution = 0.04
             velocity = Vector(
                 (rng.uniform(-0.72, 0.72), rng.uniform(-0.58, 0.58), rng.uniform(-0.32, 0.42))
             )

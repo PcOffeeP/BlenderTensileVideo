@@ -12,6 +12,13 @@ class Schedule:
     static_start: int | None
 
 
+def slow_prefix(m):
+    """Also allow subpixel loading on short, rigid coupons before the protected interval."""
+    return m.s.timeline.duration_s >= 60 or (
+        m.s.archetype not in ("A11", "A12", "A14") and m.s.loading.stretch_factor <= 0.03
+    )
+
+
 def schedule(m, pixels_per_unit, *, settled_from=None):
     """A positive settled_from is external, measured evidence, never assumed for Bullet."""
     s = m.s
@@ -27,7 +34,7 @@ def schedule(m, pixels_per_unit, *, settled_from=None):
     while indices[-1] < dynamic:
         i = indices[-1]
         j = min(dynamic, i + 10)
-        if s.timeline.duration_s < 60:
+        if not slow_prefix(m):
             j = i + 1
         else:
             # At most one projected pixel of jaw travel in a slow span. If even
@@ -51,6 +58,8 @@ def observation_frames(m, pair_frames=()):
     cuts = {end // 3, end}
     if anchor is not None:
         cuts.update((anchor - 1, anchor))
+    if m.s.archetype == "A07":
+        cuts.update((m.onset - 1, m.onset, m.crack_onset))
     if m.peak is not None:
         cuts.add(m.peak)
     cuts.update(pair_frames)

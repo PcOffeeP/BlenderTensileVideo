@@ -271,3 +271,25 @@ def test_reject_inconsistent_connectivity_and_delamination():
         kwargs["evidence"][key] = bad
         with pytest.raises(ValueError, match="layer"):
             assemble(s, pts, **kwargs)
+
+
+@pytest.mark.parametrize("name", ["site_metal_root", "delam_gfrp_pos", "anom_defocus_key"])
+def test_review_rejects_drift_even_when_downstream_functions_agree(name):
+    import json
+
+    from pipeline.export.eval_review import check_semantics
+
+    s = source(name)
+    m = Motion(s)
+    pts, kwargs = simulated(s)
+    meta, _, timeline, _ = assemble(s, pts, **kwargs)
+    meta["observations"].update(kwargs["evidence"])
+    timeline = json.loads(json.dumps(timeline))
+    check_semantics(m, pts, meta, timeline)
+    wrong = dict(meta, expected_labels={**meta["expected_labels"], "材料类别": "错误"})
+    with pytest.raises(ValueError, match="metadata drift"):
+        check_semantics(m, pts, wrong, timeline)
+    for key, value in (("authoritative_site", "错误"), ("eval_sample_t_ends", []),
+                       ("delamination_start_sec", 0.1)):
+        with pytest.raises(ValueError, match="timeline drift"):
+            check_semantics(m, pts, meta, {**timeline, key: value})

@@ -242,7 +242,7 @@ def _source(
         profile,
         SECTIONS.get(profile, "矩形"),
         free,
-        0.1 * (0.75 + 0.55 * width),
+        0.13 if ev and k == "A05" else 0.1 * (0.75 + 0.55 * width),
         thickness,
         (-0.22 * free, 0.22 * free),
         feature,
@@ -257,7 +257,10 @@ def _source(
         "未夹紧" if slip else "正常",
     )
     center = {"标距内": 0, "夹口根部": 0.475, "标距外非根部": 0.34}[site] * free
-    strain = 0.006 + 0.008 * width
+    # The upper lip occludes the first few pixels at this camera elevation.
+    if ev and site == "夹口根部":
+        center = 0.455 * free
+    strain = 0.029 if ev and k == "A05" else 0.006 + 0.008 * width
     if neck or k in ("A03", "A12", "A13", "A11"):
         strain = 0.01 if slip else 0.15 + 0.25 * length
     loading = Loading(
@@ -272,6 +275,8 @@ def _source(
     mode = {"A01": "韧性断裂", "A03": "半脆半韧断裂", "A07": "界面脱粘", "A12": "半脆半韧断裂"}.get(
         k, "脆性断裂"
     )
+    debond_length = 0.234 if ev else 0.18
+    debond_opening = 0.020 if ev else 0.015
     fracture = Fracture(
         "完全断裂" if full else "局部破坏但仍连接" if partial else "未呈现破坏",
         "爆炸性断裂" if explosive else mode if full else "不适用",
@@ -282,12 +287,12 @@ def _source(
         0,
         "碎裂多面体" if explosive else "参差纤维" if comp else "曲折锯齿" if neck else "较平直",
         steps,
-        0.18 if k == "A07" else 0,
-        0.015 if k == "A07" else 0,
-        "同时开始" if k == "A07" else "开裂后断裂" if full else "不适用",
+        debond_length if k == "A07" else 0,
+        debond_opening if k == "A07" else 0,
+        ("分层先于断裂" if ev else "同时开始") if k == "A07" else "开裂后断裂" if full else "不适用",
     )
     post = Post(
-        "断后即停",
+        "延迟续行停止" if ev and full and profile == "圆棒" else "断后即停",
         (22 if ev else 15 + int(width * 21)) if explosive else 0,
         "刚体多向崩散"
         if explosive
@@ -306,7 +311,7 @@ def _source(
     )
     lens = 68 if ev else (None, 35 + 10 * view, 100)[group % 3]
     camera = Camera(
-        10 if ev else (8 + 27 * view) * (-1 if group % 2 else 1),
+        (0 if grade == "cfrp" else 10) if ev else (8 + 27 * view) * (-1 if group % 2 else 1),
         8,
         0 if ev or group % 4 else (-70, -45, -20, 20, 45, 70)[group // 4 % 6],
         "完整机架" if k == "A10" or grade in ("cfrp", "glass") else "两端夹具与试样",
@@ -317,8 +322,12 @@ def _source(
     # Keep the original group rotation stable when adding a dedicated metal finish.
     colors = evaluation.GROUP_SPECIMENS if ev else training.SPECIMEN
     specimen = colors[group % len(colors)]
-    if ev and k == "A14" and family == "金属":
-        specimen = evaluation.METAL_GRAY
+    if ev and family == "金属" and k not in ("A11", "A12"):
+        specimen = evaluation.GRAPHITE if k == "A05" else evaluation.METAL_GRAY
+    if ev and grade == "cfrp":
+        specimen = evaluation.GRAPHITE
+    if ev and family == "陶瓷":
+        specimen = evaluation.GRAPHITE if profile == "圆棒" else evaluation.METAL_GRAY
     appearance = Appearance(
         "blender_eevee_pbr" if ev else "blender_workbench",
         specimen,

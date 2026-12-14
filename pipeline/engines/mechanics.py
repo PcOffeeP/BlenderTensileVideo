@@ -34,6 +34,13 @@ class Frame:
         return self.high - self.low, self.strain, self.load, self.regime
 
 
+def first_event(source, crack_frame):
+    """E11 can precede G3 without changing the paired main crack or E8."""
+    if source.fracture.event_order == "分层先于断裂":
+        return crack_frame - max(1, round(0.2 * source.imaging.fps))
+    return crack_frame
+
+
 class Motion:
     """Pre-integrate the two basis fields once. Each evaluation is then O(1)."""
 
@@ -51,6 +58,8 @@ class Motion:
             self.onset = self.post - source.fracture.progression_frames
         elif t.first_crack_s is not None:
             self.onset = round(t.first_crack_s * self.fps)
+        self.crack_onset = self.onset
+        self.onset = first_event(source, self.crack_onset)
         self.stop = self.post - 1 if self.post is not None else source.total_frames - 1
         if source.archetype == "A13":
             self.stop = round(0.75 * self.stop)
@@ -148,6 +157,13 @@ class Motion:
             return 0.65 * p + 0.35 * p**3, "nonlinear"
         return p, "elastic"
 
+    def overtravel(self, i):
+        """Short unloaded jaw travel, shared by all members of each round-rod group."""
+        if self.s.post.machine_stop_rule != "延迟续行停止" or self.post is None or i <= self.post:
+            return 0.0
+        duration = self.fps * self.s.post.motion_damping
+        return 0.029 * self.s.geometry.free_length * smooth((i - self.post) / duration)
+
     def frame(self, i):
         s = self.s
         require(type(i) is int and 0 <= i < s.total_frames, "frame index")
@@ -157,7 +173,7 @@ class Motion:
         slip = 0.0
         if s.positive("A11") and i >= self.onset:
             slip = 1.08 * s.fixture.embed_length * (i - self.onset + 1) / (self.stop - self.onset + 1)
-        stroke = self.integral(self.half, p, w) + slip
+        stroke = self.integral(self.half, p, w) + slip + self.overtravel(i)
         low = -stroke * {"下定上动": 0.0, "双向对拉": 0.5, "上定下动": 1.0}[s.fixture.motion_mode]
         a, b = s.geometry.gauge_span
         gauge = (self.integral(b, p, w) - self.integral(a, p, w)) / (b - a)
@@ -175,10 +191,10 @@ class Motion:
         if self.onset is not None and i >= self.onset:
             if s.positive("A09"):
                 crack = 0.34 + 0.66 * smooth((i - self.onset) / (0.55 * self.fps))
-            elif self.post is not None:
-                crack = (i - self.onset + 1) / (self.post - self.onset + 1)
+            elif self.post is not None and i >= self.crack_onset:
+                crack = (i - self.crack_onset + 1) / (self.post - self.crack_onset + 1)
             if s.archetype == "A07":
-                delam = 0.75 + 0.25 * smooth((i - self.onset) / (0.2 * self.fps))
+                delam = 0.85 + 0.15 * smooth((i - self.onset) / (0.2 * self.fps))
         load, regime = self.force(i, p)
         return Frame(
             i,
@@ -205,8 +221,10 @@ class Motion:
         disp = self.integral(z, f.progress, f.neck)
         if f.separated:
             require(side in (-1, 1), "fragment side")
-            anchor = 0 if side < 0 else f.high - f.low
-            disp += (anchor - disp) * f.release
+            # Keep each detached half rigidly attached to its jaw while it recovers.
+            extra = self.overtravel(f.index) if side > 0 else 0.0
+            anchor = 0 if side < 0 else f.high - f.low - extra
+            disp += (anchor - disp) * f.release + extra
             strain *= 1 - f.release
         return z + f.low + disp, (1 + strain) ** -0.5
 
