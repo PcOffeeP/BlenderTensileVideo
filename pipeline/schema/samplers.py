@@ -314,9 +314,14 @@ def _source(
         "透视" if lens else "正交",
         lens,
     )
+    # Keep the original group rotation stable when adding a dedicated metal finish.
+    colors = evaluation.GROUP_SPECIMENS if ev else training.SPECIMEN
+    specimen = colors[group % len(colors)]
+    if ev and k == "A14" and family == "金属":
+        specimen = evaluation.METAL_GRAY
     appearance = Appearance(
         "blender_eevee_pbr" if ev else "blender_workbench",
-        palette.SPECIMEN[group % len(palette.SPECIMEN)],
+        specimen,
         "粗糙磨砂",
         palette.FIXTURE[group % len(palette.FIXTURE)],
         "实验室光学台" if ev else ("纯色板", "渐变灰", "简化工业墙")[group % 3],

@@ -72,3 +72,14 @@ def test_cannot_skip_a_moving_or_unmeasured_remnant():
     del info["poses"][i]
     with pytest.raises(ValueError, match="moving tail"):
         list(frame_plan(s, info))
+
+
+def test_metal_imaging_controls_share_gray_without_recoloring_other_pilots():
+    plan = build_eval_plan()
+    imaging = [s for s in plan if s.archetype == "A14"]
+    assert len(imaging) == 4
+    assert {s.appearance.specimen_hex for s in imaging} == {"#909091"}
+    pilots = ("degrip_metal_pos", "slip_metal_pos", "lowres_slip_neg", "lowres_slip_pos")
+    for suffix in pilots:
+        source = next(s for s in plan if s.source_id == "veval_v1_" + suffix)
+        assert source.appearance.specimen_hex == "#84A4FF"
