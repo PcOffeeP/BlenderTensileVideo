@@ -38,7 +38,15 @@ from pipeline import (
 from pipeline.cli import BLENDER_BIN, main as cli_main
 from pipeline.export.streaming import reserved_truth, sample_indices, target as streaming_target
 from pipeline.fracture_rb.bullet_fracture import evaluate_rigid_cfrp_tow_coords
-from pipeline.fracture_rb.energy_budget import build_rigid_burst_plan, compute_releasable_strain_energy_J
+from pipeline.fracture_rb.energy_budget import (
+    build_rigid_burst_plan,
+    compute_releasable_strain_energy_J,
+    tow_grid_partitions,
+)
+from pipeline.renderer.blender_runner import (
+    compute_post_fracture_gauge_z_mm,
+    resolve_preserved_mp4_binding,
+)
 from pipeline.solvers.calculix_3d import (
     build_c3d8i_octant_mesh,
     build_calculix_inp_text,
@@ -633,24 +641,365 @@ def test_intact_cfrp_asymmetric_gauge_and_isometric_flap_length(tmp_path: Path):
             assert rot_arm_len == pytest.approx(rest_arm_len, abs=1e-11)
 
 
+def test_round2_small_delam_drop_and_20step_rupture_and_invalid_tow_budget(tmp_path: Path):
+    # Round-2 #1: 4% (and 1% minimum) first-stage stiffness_drop_frac recovers both delamination onset frames cleanly
+    base_cfrp = load_composition("t1b_anom_cfrp_delam")
+    st0_small = replace(base_cfrp.failure_post.delam_stages[0], stiffness_drop_frac=0.04)
+    st1 = base_cfrp.failure_post.delam_stages[1]
+    small_delam_spec = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_small_delam_04",
+        failure_post=replace(base_cfrp.failure_post, delam_stages=(st0_small, st1)),
+    )
+    validate_sample(small_delam_spec)
+    small_pkg = solve_trajectory(small_delam_spec, tmp_path, plot_checkup=False)
+    small_rec = reconstruct_cfrp_from_csv(small_pkg.csv_path, small_delam_spec)
+    assert small_rec["delam_drop_frames"] == [319, 364]
+
+    st0_min = replace(base_cfrp.failure_post.delam_stages[0], stiffness_drop_frac=0.01)
+    min_delam_spec = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_min_delam_01",
+        failure_post=replace(base_cfrp.failure_post, delam_stages=(st0_min, st1)),
+    )
+    min_pkg = solve_trajectory(min_delam_spec, tmp_path, plot_checkup=False)
+    min_rec = reconstruct_cfrp_from_csv(min_pkg.csv_path, min_delam_spec)
+    assert min_rec["delam_drop_frames"] == [319, 364]
+
+    # Round-2 #2a: 20-tow / 20-step rupture starts at exact F392 (zero 4-frame lag) and matches curve surviving area frame-by-frame
+    step20_spec = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_20step",
+        failure_post=replace(base_cfrp.failure_post, progression_frames=20),
+    )
+    validate_sample(step20_spec)
+    step20_pkg = solve_trajectory(step20_spec, tmp_path, plot_checkup=False)
+    verify_trajectory_physics(step20_pkg)
+    step20_rec = reconstruct_cfrp_from_csv(step20_pkg.csv_path, step20_spec)
+    assert step20_rec["tear_start_frame"] == 392
+    assert step20_rec["full_sep_frame"] == 411
+    step20_rows = load_curve_csv_rows(step20_pkg.csv_path)
+    step20_plan = build_rigid_burst_plan(
+        step20_spec,
+        step20_rows,
+        delam_drop_frames=step20_rec["delam_drop_frames"],
+        tear_start_frame=step20_rec["tear_start_frame"],
+        full_sep_frame=step20_rec["full_sep_frame"],
+    )
+    for f_idx in range(392, 412):
+        fr = step20_rec["frames"][f_idx]
+        unsnapped_area = sum(t.area_frac for t in step20_plan.tows if fr.rupture_step_reached < t.snap_step_order)
+        assert unsnapped_area == pytest.approx(fr.surviving_area_frac, abs=1e-4)
+        if f_idx < 411:
+            assert unsnapped_area > 0.0
+        else:
+            assert unsnapped_area == 0.0
+
+    # Round-2 #2b: progression_frames > nx_tows * ny_tows (e.g., 2x2 = 4 tows with 5 steps) rejected before & inside partitioner
+    invalid_2x2_5step = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_2x2_5step",
+        material_specimen=replace(base_cfrp.material_specimen, tow_grid=(2, 2)),
+        failure_post=replace(base_cfrp.failure_post, progression_frames=5),
+    )
+    with pytest.raises(ValidationError, match="cannot exceed total tow count"):
+        validate_sample(invalid_2x2_5step)
+    with pytest.raises(ValueError, match="exceeds total tow count"):
+        tow_grid_partitions(2, 2, 900000103, progression_frames=5)
+
+
+def test_round2_track2_coasting_tow_seed_parity_and_rejected_overrides(tmp_path: Path):
+    # Round-2 #3: Verify Track 2 honors coasting_disp_mm=20.0, preserves exact per-step tow surviving area across seeds,
+    # and rejects un-solvable physical overrides (e.g. stiffness_drop_frac or site_coord_mm).
+    basis_spec = compose_sample(
+        sample_id="t1a_cfrp_basis_r2",
+        title_zh="Track 1A CFRP Basis R2",
+        track="1A",
+        archetype="A07",
+        seed=700000055,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline="t1b_cfrp_delam_burst_20s",
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="train_eevee_industrial_slate",
+        overrides={"studio_camera_imaging": {"surface_finish": "单向/编织碳纤"}},
+    )
+    solve_trajectory(basis_spec, tmp_path, plot_checkup=False)
+
+    t2_spec = compose_sample(
+        sample_id="vtrain_cfrp_coast20_r2",
+        title_zh="Track 2 CFRP Coast 20mm",
+        track="2",
+        archetype="A07",
+        seed=200000055,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline={
+            "preset_id": "t2_35s",
+            "displacement_profile": "近似匀速",
+            "duration_s": 35.0,
+            "load_start_s": 1.0,
+            "first_event_s": 18.0,
+            "final_separation_s": 24.0,
+            "post_observe_s": 11.0,
+            "solver_backend": "basis_remap",
+            "measured_deformation": {},
+            "basis_trajectory_id": "t1a_cfrp_basis_r2",
+        },
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="track2_workbench_fast",
+        overrides={"failure_post": {"coasting_disp_mm": 20.0}},
+    )
+    t2_pkg = solve_trajectory(t2_spec, tmp_path, plot_checkup=False)
+    verify_trajectory_physics(t2_pkg)
+    t2_rows = load_curve_csv_rows(t2_pkg.csv_path)
+    # G4 = 24.0s * 30fps = F720 -> end stroke must equal requested 20.0 mm (not basis 14.5 mm!)
+    assert (t2_rows[-1]["crosshead_disp_mm"] - t2_rows[720]["crosshead_disp_mm"]) == pytest.approx(20.0, abs=1e-5)
+
+    # Surviving tow area at F718 (step 0) must match basis seed 700000055 (~0.3657), not target seed 200000055 (~0.3795)
+    t2_rec = reconstruct_cfrp_from_csv(t2_pkg.csv_path, t2_pkg.populated_spec)
+    t2_plan = build_rigid_burst_plan(
+        t2_pkg.populated_spec,
+        t2_rows,
+        delam_drop_frames=t2_rec["delam_drop_frames"],
+        tear_start_frame=t2_rec["tear_start_frame"],
+        full_sep_frame=t2_rec["full_sep_frame"],
+    )
+    for f_idx in (718, 719, 720):
+        fr = t2_rec["frames"][f_idx]
+        unsnapped_area = sum(t.area_frac for t in t2_plan.tows if fr.rupture_step_reached < t.snap_step_order)
+        assert unsnapped_area == pytest.approx(fr.surviving_area_frac, abs=1e-4)
+
+    # merge_render_spec succeeds with un-remapped preset request, but rejects stiffness_drop_frac override (Round-2 #4b)
+    merged_ok = merge_render_spec(t2_spec, t2_pkg)
+    assert merged_ok.loading_timeline.basis_physics_seed == 700000055
+    bad_stage0 = replace(t2_spec.failure_post.delam_stages[0], stiffness_drop_frac=0.25)
+    bad_t2_req = replace(
+        t2_spec,
+        failure_post=replace(t2_spec.failure_post, delam_stages=(bad_stage0, t2_spec.failure_post.delam_stages[1])),
+    )
+    with pytest.raises(ValidationError, match="re-run `solve`"):
+        merge_render_spec(bad_t2_req, t2_pkg)
+    with pytest.raises(ValidationError, match="stiffness_drop_frac"):
+        solve_trajectory(bad_t2_req, tmp_path, plot_checkup=False)
+
+
+def test_round2_cli_spec_json_overrides_timeline_failclosed_sync_and_preview_hash(tmp_path: Path, monkeypatch):
+    # Round-2 #5: build_downstream_timeline_entry must fail closed when csv_rows is omitted on localized ductile metal
+    pts = [round(i / 30.0, 6) for i in range(600)]
+    ductile_spec = load_composition("t1a_metal_ductile_fea").with_measured_deformation(
+        MeasuredDeformation(
+            gauge_stretch_ratio=0.25,
+            strain_distribution="局部集中",
+            min_neck_area_ratio=0.44,
+            neck_zone_width_mm=10.0,
+            neck_center_z_mm=0.0,
+        )
+    )
+    with pytest.raises(ValueError, match="csv_rows is required"):
+        build_downstream_timeline_entry(ductile_spec, pts)
+
+    # Round-2 #4a, #6, #7: --spec-json + --overrides propagation, FPS rejection, preview hash preservation, and sync-video overwrite
+    spec = load_composition("t1b_anom_unclamped_slip")
+    spec_file = tmp_path / "slip_recipe.json"
+    spec.to_json(spec_file)
+    pkg = solve_trajectory(spec, tmp_path, plot_checkup=False)
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fake_blender = tmp_path / "fake_blender_r2.py"
+    fake_blender.write_text(
+        f"#!{sys.executable}\n"
+        f"import json, sys; sys.path.insert(0, {str(repo_root)!r})\n"
+        "from pathlib import Path\n"
+        "from pipeline.blocks.definitions import ComposedSampleSpec\n"
+        "from pipeline.renderer.blender_runner import resolve_preserved_mp4_binding\n"
+        "from pipeline.trajectories.package import compute_spec_digest, compute_trajectory_digest, load_trajectory_package, sha256_file\n"
+        "argv = sys.argv[sys.argv.index('--') + 1:]\n"
+        "spec_p = Path(argv[argv.index('--spec-json') + 1])\n"
+        "out_d = Path(argv[argv.index('--out-dir') + 1])\n"
+        "is_vid = '--video' in argv\n"
+        "s_obj = ComposedSampleSpec.from_json(spec_p)\n"
+        "pkg = load_trajectory_package(out_d, s_obj.sample_id)\n"
+        "vis = out_d / 'visual_checkups' / s_obj.sample_id\n"
+        "vis.mkdir(parents=True, exist_ok=True)\n"
+        "t_sha = compute_trajectory_digest(pkg)\n"
+        "s_sha = compute_spec_digest(s_obj)\n"
+        "if is_vid:\n"
+        "    mp4 = out_d / 'videos' / f'{s_obj.sample_id}.mp4'\n"
+        "    mp4.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    w, h = s_obj.studio_camera_imaging.resolution\n"
+        "    mp4.write_text(json.dumps({'w': w, 'h': h, 'n': s_obj.total_frames}), encoding='utf-8')\n"
+        "    mp4_path, mp4_sha = str(mp4), sha256_file(mp4)\n"
+        "else:\n"
+        "    mp4_path, mp4_sha = resolve_preserved_mp4_binding(vis, out_d, s_obj.sample_id, t_sha, s_sha)\n"
+        "rep = {'sample_id': s_obj.sample_id, 'mp4_path': mp4_path, 'mp4_sha256': mp4_sha, "
+        "'trajectory_sha256': t_sha, 'render_spec_sha256': s_sha}\n"
+        "(vis / 'render_report.json').write_text(json.dumps(rep), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    fake_blender.chmod(0o755)
+    monkeypatch.setattr("pipeline.cli.BLENDER_BIN", fake_blender)
+
+    def fake_probe(mp4_p: Path):
+        meta = json.loads(mp4_p.read_text(encoding="utf-8"))
+        n = int(meta["n"])
+        pts_t = [round(i / 30.0, 6) for i in range(n)]
+        return {
+            "codec_name": "h264",
+            "width": int(meta["w"]),
+            "height": int(meta["h"]),
+            "pix_fmt": "yuv420p",
+            "nb_frames": n,
+            "pts_first": pts_t[0],
+            "pts_last": pts_t[-1],
+            "pts_table": pts_t,
+        }
+
+    sync_calls: list[tuple[int, int]] = []
+
+    def fake_compose_sync(eff_spec, pure_p, csv_p, out_sync_p, *, decoded_strip_jpg=None):
+        w, h = eff_spec.studio_camera_imaging.resolution
+        sync_calls.append((w + 640, h))
+        out_sync_p.parent.mkdir(parents=True, exist_ok=True)
+        out_sync_p.write_text(json.dumps({"w": w + 640, "h": h, "n": eff_spec.total_frames}), encoding="utf-8")
+        return {"width": w + 640, "height": h}
+
+    monkeypatch.setattr("pipeline.renderer.verify.probe_mp4_stream", fake_probe)
+    monkeypatch.setattr("pipeline.cli.compose_sync_verification_video", fake_compose_sync)
+
+    # 1. Initial 960x720 render --video -> render (preview) -> sync-video (Round-2 #7)
+    cli_main(["render", "--spec-json", str(spec_file), "--out-dir", str(tmp_path), "--video"])
+    cli_main(["render", "--spec-json", str(spec_file), "--out-dir", str(tmp_path)])
+    cli_main(["sync-video", "--spec-json", str(spec_file), "--out-dir", str(tmp_path)])
+    assert sync_calls == [(1600, 720)]
+
+    # 2. --spec-json + FPS override without re-solve must fail with ValidationError (Round-2 #4a)
+    with pytest.raises(ValidationError, match="re-run `solve`"):
+        cli_main(
+            [
+                "render",
+                "--spec-json",
+                str(spec_file),
+                "--out-dir",
+                str(tmp_path),
+                "--overrides",
+                '{"studio_camera_imaging":{"resolution":[640,480],"fps":24}}',
+            ]
+        )
+
+    # 3. Re-render at 640x480 with --spec-json + --overrides while 1600x720 sync MP4 still sits on disk -> sync-video must succeed! (Round-2 #4a & #6)
+    ovr_640 = '{"studio_camera_imaging":{"resolution":[640,480]}}'
+    cli_main(["render", "--spec-json", str(spec_file), "--out-dir", str(tmp_path), "--overrides", ovr_640, "--video"])
+    cli_main(["sync-video", "--spec-json", str(spec_file), "--out-dir", str(tmp_path), "--overrides", ovr_640])
+    assert sync_calls == [(1600, 720), (1280, 480)]
+
+
+def test_round2_asymmetric_gauge_remnant_attachment_and_so3_finite_width_ply_rigidity(tmp_path: Path):
+    # Round-2 #8: Both gauge lines at [5.0, 45.0] above z_site=0.0 belong to upper remnant and keep constant 40.0 mm spacing
+    z0_pre, z1_pre = compute_post_fracture_gauge_z_mm((5.0, 45.0), (5.0, 45.0), 0.0, 0.0)
+    z0_post, z1_post = compute_post_fracture_gauge_z_mm((5.0, 45.0), (5.0, 45.0), 0.0, 6.5)
+    assert (z0_pre, z1_pre) == pytest.approx((5.0, 45.0))
+    assert (z0_post, z1_post) == pytest.approx((11.5, 51.5))
+    assert (z1_post - z0_post) == pytest.approx(40.0, abs=1e-12)
+
+    # Round-2 #9: Finite-width delaminated ply under live strain & wedge opening preserves all 3D diagonals and 90-deg dot products
+    cfrp_spec = load_composition("t1b_anom_cfrp_delam")
+    cfrp_pkg = solve_trajectory(cfrp_spec, tmp_path, plot_checkup=False)
+    cfrp_rec = reconstruct_cfrp_from_csv(cfrp_pkg.csv_path, cfrp_spec)
+    cfrp_plan = build_rigid_burst_plan(
+        cfrp_spec,
+        load_curve_csv_rows(cfrp_pkg.csv_path),
+        delam_drop_frames=cfrp_rec["delam_drop_frames"],
+        tear_start_frame=cfrp_rec["tear_start_frame"],
+        full_sep_frame=cfrp_rec["full_sep_frame"],
+    )
+    fr_open = cfrp_rec["frames"][380]  # Stage 2 open under actual strain
+    fr_closed = replace(fr_open, wedge_open_frac=0.0)
+    w_mm = cfrp_spec.material_specimen.width_mm
+    t_mm = cfrp_spec.material_specimen.thickness_mm or w_mm
+    half_l = 0.5 * cfrp_spec.material_specimen.free_length_mm
+
+    checked_tows = 0
+    for tow in cfrp_plan.tows:
+        if tow.delam_tier > 0:
+            flap_half = "upper" if tow.delam_root_sign > 0 else "lower"
+            z_root = (
+                min(half_l - 2.0, tow.z_break_mm + cfrp_spec.failure_post.debond_length_mm)
+                if flap_half == "upper"
+                else max(-half_l + 2.0, tow.z_break_mm - cfrp_spec.failure_post.debond_length_mm)
+            )
+            x0, x1 = -0.5 * w_mm + tow.x0_frac * w_mm, -0.5 * w_mm + tow.x1_frac * w_mm
+            y0, y1 = -0.5 * t_mm + tow.y0_frac * t_mm, -0.5 * t_mm + tow.y1_frac * t_mm
+            corners = np.array(
+                [
+                    [x0, y0, z_root],          # H0: hinge corner
+                    [x0, y0, tow.z_break_mm],  # T0: same-side tip corner
+                    [x1, y0, tow.z_break_mm],  # T1: width-adjacent tip corner
+                    [x1, y1, tow.z_break_mm],  # T2: opposite 3D tip corner
+                ],
+                dtype=np.float64,
+            )
+            pts_closed, _ = evaluate_rigid_cfrp_tow_coords(cfrp_spec, tow, corners, flap_half, fr_closed)
+            pts_open, _ = evaluate_rigid_cfrp_tow_coords(cfrp_spec, tow, corners, flap_half, fr_open)
+
+            # All pairwise distances (including 2D face diagonal H0-T1 and 3D space diagonal H0-T2) must match!
+            for i_a in range(4):
+                for i_b in range(i_a + 1, 4):
+                    d_closed = float(np.linalg.norm(pts_closed[i_b] - pts_closed[i_a]))
+                    d_open = float(np.linalg.norm(pts_open[i_b] - pts_open[i_a]))
+                    assert d_open == pytest.approx(d_closed, abs=1e-10)
+
+            # Orthogonal edges (T0 - H0) vs (T1 - T0) and (T0 - H0) vs (T2 - T1) must stay 90 deg (dot == 0.0)!
+            axial_vec = pts_open[1] - pts_open[0]
+            width_vec = pts_open[2] - pts_open[1]
+            thick_vec = pts_open[3] - pts_open[2]
+            assert float(np.dot(axial_vec, width_vec)) == pytest.approx(0.0, abs=1e-10)
+            assert float(np.dot(axial_vec, thick_vec)) == pytest.approx(0.0, abs=1e-10)
+            checked_tows += 1
+    assert checked_tows >= 8
+
+
 @pytest.mark.blender
 @pytest.mark.skipif(not BLENDER_BIN.is_file(), reason="Blender 5.2.1 binary not installed")
-def test_blender_single_column_cantilever_and_clevis_pin_studio_objects():
-    # BLOCK #10: Verify single-column cantilever & clevis-pin grip asset IDs assemble distinct Blender 3D objects
+def test_blender_single_column_cantilever_and_clevis_pin_studio_objects(tmp_path: Path):
+    # BLOCK #10 + Round-2 #8: Verify single-column cantilever & clevis-pin grip asset IDs + live Blender asymmetric gauge [5, 45] callback
     repo_root = Path(__file__).resolve().parents[1]
     expr = (
-        "import json, sys; "
+        "import json, sys, numpy as np; "
         f"sys.path.insert(0, {str(repo_root)!r}); "
-        "from pipeline import load_composition; "
-        "from pipeline.studios import build_isolated_studio, clear_blender_scene; "
+        "from pathlib import Path; "
+        "from pipeline import MeasuredDeformation, load_composition; "
+        "from pipeline.renderer.blender_runner import _setup_calculix_ductile_actor; "
+        "from pipeline.studios import MM_TO_BU, build_isolated_studio, clear_blender_scene; "
+        "from pipeline.trajectories.package import TrajectoryPackage, write_curve_csv; "
         "spec = load_composition('t1a_metal_ductile_fea', overrides={'apparatus_clamp': {"
         "'machine_type': '单柱装置', 'grip_type': '销轴连接楔夹', "
-        "'machine_asset_id': 'train_single_col_cantilever', 'grip_asset_id': 'train_clevis_pin_grip'}}); "
+        "'machine_asset_id': 'train_single_col_cantilever', 'grip_asset_id': 'train_clevis_pin_grip'}, "
+        "'material_specimen': {'gauge_span_mm': [5.0, 45.0]}}).with_measured_deformation("
+        "MeasuredDeformation(0.2, '局部集中', 0.5, 8.0, 0.0)); "
         "sc = clear_blender_scene(); "
-        "build_isolated_studio(sc, spec); "
+        "rig = build_isolated_studio(sc, spec); "
         "names = sorted(o.name for o in sc.objects); "
         "assert 'Train_SingleCantileverCol' in names and 'Train_Col_L' not in names, names; "
         "assert 'Train_LowerGrip_ClevisPin' in names and not any('Bolt' in n for n in names), names; "
+        f"td = Path({str(tmp_path)!r}); "
+        "npz_p = td / 'asym_field.npz'; csv_p = td / 'asym.csv'; meta_p = td / 'asym_meta.json'; "
+        "zs = np.linspace(-55.0, 55.0, 5); zeros_u = np.zeros((5 * 3 * 3, 3), dtype=np.float64); "
+        "np.savez_compressed(npz_p, solver_kind=np.array('calculix_3d'), rest_xyz=zeros_u, "
+        "step_u=np.stack([zeros_u, zeros_u]), u_post_plastic=zeros_u, "
+        "frame_fea_s=np.array([0.0, -1.0]), frame_coast_mm=np.array([0.0, 6.5]), "
+        "end_disp_mm=np.array(0.0), nx=np.array(2), ny=np.array(2), nz=np.array(4), iz_gauge=np.array(3), zs=zs); "
+        "row0 = {'frame_idx': 0, 'time_sec': 0.0, 'crosshead_disp_mm': 0.0, 'gauge_elong_mm': 0.0, "
+        "'extensometer_strain': 0.0, 'min_area_ratio': 1.0, 'local_neck_ratio': 1.0, 'load_kN': 0.0, "
+        "'eng_stress_MPa': 0.0, 'true_strain': 0.0, 'true_stress_MPa': 0.0, 'nominal_load_norm': 0.0, 'curve_regime': 'idle'}; "
+        "row1 = {**row0, 'frame_idx': 1, 'time_sec': 0.033333, 'crosshead_disp_mm': 6.5, 'curve_regime': 'unloaded'}; "
+        "write_curve_csv(csv_p, [row0, row1]); meta_p.write_text('{}', encoding='utf-8'); "
+        "pkg = TrajectoryPackage('t1a_metal_ductile_fea', 'test', spec, csv_p, npz_p, meta_p, None, {}); "
+        "set_f, _, _ = _setup_calculix_ductile_actor(spec, pkg, rig); "
+        "set_f(1); "
+        "z_low_mm = sc.objects['GaugeLine_Low'].location.z / MM_TO_BU; "
+        "z_high_mm = sc.objects['GaugeLine_High'].location.z / MM_TO_BU; "
+        "assert abs(z_low_mm - 11.5) < 1e-5 and abs(z_high_mm - 51.5) < 1e-5, (z_low_mm, z_high_mm); "
         "print('STUDIO_ASSET_CHECK_OK')"
     )
     proc = subprocess.run(

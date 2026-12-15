@@ -93,7 +93,9 @@ def tow_grid_partitions(
         raw_t = t_j / np.sum(t_j)
 
     n_total = nx_tows * ny_tows
-    prog = max(1, min(int(progression_frames), n_total))
+    prog = max(1, int(progression_frames))
+    if prog > n_total:
+        raise ValueError(f"progression_frames ({prog}) exceeds total tow count ({n_total})")
     snap_step = np.zeros(n_total, dtype=np.int64)
     if prog == 1:
         return raw_w, raw_t, snap_step
@@ -112,22 +114,27 @@ def tow_grid_partitions(
             frac = rank / n_total
             snap_step[idx] = 0 if frac < 0.70 else (1 if frac < 0.90 else 2)
     else:
-        # Guarantee every step 0 .. prog-1 snaps >= 1 tow so surviving core load stays positive until step prog-1!
-        # Allocate ~55% of tows to step 0 and distribute remaining tows across steps 1 .. prog-1 (>=1 per step).
+        # Reserve 1 tow per step 1 .. prog-1 from the innermost (prog - 1) tows, then allocate extra inner tows
         rem_steps = prog - 1
-        tail_tows = max(rem_steps, round(0.45 * n_total))
-        tail_tows = min(n_total - 1, tail_tows)
+        tail_tows = max(rem_steps, min(n_total - 1, round(0.45 * n_total)))
         step0_quota = n_total - tail_tows
         for rank, (_, idx) in enumerate(dists):
             if rank < step0_quota:
                 snap_step[idx] = 0
             else:
                 tail_pos = rank - step0_quota
-                # Map tail_pos in [0 .. tail_tows-1] onto [1 .. prog-1] monotonically covering every step
-                s_val = 1 + min(rem_steps - 1, (tail_pos * rem_steps) // tail_tows)
+                # Guarantee surjective monotonic mapping onto [1 .. rem_steps]
+                if tail_tows == rem_steps:
+                    s_val = 1 + tail_pos
+                else:
+                    s_val = 1 + min(rem_steps - 1, (tail_pos * rem_steps) // tail_tows)
                 snap_step[idx] = s_val
-        # Ensure the very last innermost tow hits prog - 1
-        snap_step[dists[-1][1]] = prog - 1
+        # Enforce that the innermost (rem_steps) tows at least hit every step 1 .. rem_steps if rounding bunched
+        present = set(int(x) for x in snap_step)
+        if len(present) < prog:
+            for k_step in range(prog):
+                snap_step[dists[n_total - prog + k_step][1]] = k_step
+    assert set(int(x) for x in snap_step) == set(range(prog))
     return raw_w, raw_t, snap_step
 
 
@@ -161,7 +168,8 @@ def build_rigid_burst_plan(
     """
     ms = spec.material_specimen
     fp = spec.failure_post
-    rng = np.random.default_rng(spec.seed + 7919)
+    tow_seed = spec.loading_timeline.basis_physics_seed if spec.loading_timeline.basis_physics_seed is not None else spec.seed
+    rng = np.random.default_rng(tow_seed + 7919)
 
     tear_f_eff = tear_start_frame if tear_start_frame is not None else len(csv_rows)
     sep_f_eff = full_sep_frame if full_sep_frame is not None else (len(csv_rows) - 1)
@@ -174,7 +182,7 @@ def build_rigid_burst_plan(
 
     prog = max(1, fp.progression_frames or 1)
     nx_tows, ny_tows = ms.tow_grid
-    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed, progression_frames=prog)
+    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, tow_seed, progression_frames=prog)
     x_edges = np.concatenate([[0.0], np.cumsum(raw_w)])
     y_edges = np.concatenate([[0.0], np.cumsum(raw_t)])
 

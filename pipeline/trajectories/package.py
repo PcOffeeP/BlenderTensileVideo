@@ -113,6 +113,13 @@ def load_trajectory_package(out_dir: Path, sample_id: str) -> TrajectoryPackage:
     )
 
 
+def _smoothstep(edge0: float, edge1: float, x: float) -> float:
+    if edge1 <= edge0:
+        return 1.0 if x >= edge1 else 0.0
+    t = min(1.0, max(0.0, (x - edge0) / (edge1 - edge0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
 def _validate_basis_remap_compatibility(spec: ComposedSampleSpec, basis_pkg: TrajectoryPackage) -> None:
     """Enforce permanent no-train Track 1B quarantine & physical configuration compatibility."""
     b_spec = basis_pkg.populated_spec
@@ -126,20 +133,32 @@ def _validate_basis_remap_compatibility(spec: ComposedSampleSpec, basis_pkg: Tra
     if spec.material_specimen != b_spec.material_specimen:
         raise ValidationError("Track 2 material_specimen must match Track 1A basis material_specimen")
     ac, bac = spec.apparatus_clamp, b_spec.apparatus_clamp
-    if (
-        ac.clamp_state != bac.clamp_state
-        or abs(ac.embed_length_mm - bac.embed_length_mm) > 1e-6
-        or abs(ac.machine_stiffness_kN_per_mm - bac.machine_stiffness_kN_per_mm) > 1e-6
-    ):
-        raise ValidationError("Track 2 clamping physics (clamp_state, embed_length_mm, machine_stiffness) must match basis")
+    ac_phys = replace(
+        ac,
+        preset_id="",
+        machine_type=bac.machine_type,
+        grip_type=bac.grip_type,
+        machine_asset_id=bac.machine_asset_id,
+        grip_asset_id=bac.grip_asset_id,
+    )
+    if ac_phys != replace(bac, preset_id=""):
+        raise ValidationError("Track 2 clamping/contact physics parameters must match Track 1A basis")
     fp, bfp = spec.failure_post, b_spec.failure_post
     if (
         fp.outcome != bfp.outcome
         or fp.mechanism != bfp.mechanism
+        or fp.site_class != bfp.site_class
+        or abs(fp.site_coord_mm - bfp.site_coord_mm) > 1e-6
         or fp.progression_frames != bfp.progression_frames
+        or fp.delam_opening_style != bfp.delam_opening_style
         or len(fp.delam_stages) != len(bfp.delam_stages)
     ):
-        raise ValidationError("Track 2 failure outcome/mechanism/progression_frames/delam_stages count must match basis")
+        raise ValidationError("Track 2 failure outcome/mechanism/site/progression_frames/delam_stages must match basis")
+    for st, bst in zip(fp.delam_stages, bfp.delam_stages):
+        if abs(st.stiffness_drop_frac - bst.stiffness_drop_frac) > 1e-6:
+            raise ValidationError(
+                f"Track 2 delam_stages stiffness_drop_frac ({st.stiffness_drop_frac}) cannot override basis ({bst.stiffness_drop_frac})"
+            )
 
 
 def remap_basis_trajectory(
@@ -194,12 +213,16 @@ def remap_basis_trajectory(
     t_knots = [0, t_start]
     b_knots = [0.0, float(b_start)]
     for tf, bf in zip(t_delam_knots, b_delam_knots):
-        if tf - 1 > t_knots[-1] and tf + 3 < t_tear_start - 1:
-            t_knots.extend([tf - 1, tf, tf + 1, tf + 2, tf + 3])
-            b_knots.extend([float(bf - 1), float(bf), float(bf + 1), float(bf + 2), float(bf + 3)])
+        for off in (-1, 0, 1, 2, 3):
+            tk = tf + off
+            bk = bf + off
+            if t_knots[-1] < tk < t_tear_start - 1 and b_knots[-1] < bk < b_tear_start - 1:
+                t_knots.append(tk)
+                b_knots.append(float(bk))
     if is_fractured:
-        t_knots.append(t_tear_start - 1)
-        b_knots.append(float(b_tear_start - 1))
+        if t_tear_start - 1 > t_knots[-1]:
+            t_knots.append(t_tear_start - 1)
+            b_knots.append(float(b_tear_start - 1))
         for k in range(prog):
             t_knots.append(t_tear_start + k)
             b_knots.append(float(b_tear_start + k))
@@ -217,18 +240,31 @@ def remap_basis_trajectory(
     src_idx = np.arange(b_total, dtype=np.float64)
     numeric_cols = [c for c in CSV_COLUMNS if c not in ("frame_idx", "time_sec", "curve_regime")]
     src_arrays = {c: np.array([r[c] for r in basis_rows], dtype=np.float64) for c in numeric_cols}
+    sep_disp_mm = float(basis_rows[b_sep]["crosshead_disp_mm"]) if is_fractured else 0.0
+    frame_coast_new = np.zeros(t_total, dtype=np.float64)
 
     new_rows: list[dict[str, Any]] = []
     for i in range(t_total):
         ms = float(mapped_s[i])
         nearest = min(b_total - 1, max(0, round(ms)))
+        if is_fractured and i >= t_sep:
+            regime = "fracture" if i == t_sep else "unloaded"
+            coast_mm = spec.failure_post.coasting_disp_mm * _smoothstep(
+                0.0, max(0.01, spec.failure_post.coasting_duration_s), (i - t_sep) / t_fps
+            )
+            frame_coast_new[i] = coast_mm
+        else:
+            regime = basis_rows[nearest]["curve_regime"]
+            coast_mm = 0.0
         row: dict[str, Any] = {
             "frame_idx": i,
             "time_sec": round(i / t_fps, 6),
-            "curve_regime": basis_rows[nearest]["curve_regime"],
+            "curve_regime": regime,
         }
         for c in numeric_cols:
-            if is_fractured and i >= t_sep and c in ("load_kN", "eng_stress_MPa", "true_stress_MPa", "nominal_load_norm"):
+            if is_fractured and i >= t_sep and c == "crosshead_disp_mm":
+                row[c] = round(sep_disp_mm + coast_mm, 6)
+            elif is_fractured and i >= t_sep and c in ("load_kN", "eng_stress_MPa", "true_stress_MPa", "nominal_load_norm"):
                 row[c] = 0.0
             elif is_fractured and i >= t_sep and b_spec.material_specimen.material_family == "复材" and c in ("min_area_ratio", "local_neck_ratio", "gauge_elong_mm", "extensometer_strain", "true_strain"):
                 row[c] = 0.0
@@ -254,6 +290,8 @@ def remap_basis_trajectory(
                 else:
                     new_fea_s[i] = float(np.interp(min(float(valid_x[-1]), mapped_s[i]), valid_x, valid_y))
             remapped_npz[key] = new_fea_s
+        elif key == "frame_coast_mm" and is_fractured:
+            remapped_npz[key] = frame_coast_new
         elif key in src_arrays and arr.ndim == 1 and len(arr) == b_total:
             # Keep contact_laminate per-frame NPZ channels strictly synchronized with remapped CSV!
             remapped_npz[key] = np.array([r[key] for r in new_rows], dtype=np.float64)
@@ -267,10 +305,19 @@ def remap_basis_trajectory(
     np.savez_compressed(npz_path, **remapped_npz)
 
     basis_md: MeasuredDeformation = b_spec.loading_timeline.measured_deformation
-    spec_with_stages = (
-        replace(spec, failure_post=replace(spec.failure_post, delam_stages=tuple(remapped_delam_stages)))
-        if remapped_delam_stages
-        else spec
+    inherited_phys_seed = (
+        b_spec.loading_timeline.basis_physics_seed
+        if b_spec.loading_timeline.basis_physics_seed is not None
+        else b_spec.seed
+    )
+    spec_with_stages = replace(
+        spec,
+        loading_timeline=replace(spec.loading_timeline, basis_physics_seed=inherited_phys_seed),
+        failure_post=(
+            replace(spec.failure_post, delam_stages=tuple(remapped_delam_stages))
+            if remapped_delam_stages
+            else spec.failure_post
+        ),
     )
     populated_spec = spec_with_stages.with_measured_deformation(replace(basis_md))
     summary = {

@@ -27,6 +27,45 @@ from pipeline.solvers.contact_laminate import (
 from pipeline.studios.builder import MM_TO_BU
 
 
+def _so3_rotation_matrix(rx_rad: float, ry_rad: float) -> np.ndarray:
+    """Exact 3x3 orthogonal matrix R = R_y(ry_rad) @ R_x(rx_rad) in SO(3) (R.T @ R = I, det = +1)."""
+    cx, sx = math.cos(rx_rad), math.sin(rx_rad)
+    cy, sy = math.cos(ry_rad), math.sin(ry_rad)
+    rx_mat = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
+    ry_mat = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+    return ry_mat @ rx_mat
+
+
+def _apply_rigid_hinge_so3(
+    pts_mm: np.ndarray,
+    rest_z_mm: np.ndarray,
+    pivot_xyz_mm: np.ndarray,
+    z_root_rest_mm: float,
+    *,
+    flap_half: str,
+    splay_x_rad: float,
+    splay_y_rad: float,
+) -> np.ndarray:
+    """
+    Rotate the free flap half-space rigidly in SE(3) around `pivot_xyz_mm`.
+    Preserves all 3D Euclidean distances, corner-to-corner diagonals, and 90-deg edge dot products.
+    """
+    out = pts_mm.copy()
+    if flap_half == "upper":
+        mask = rest_z_mm <= z_root_rest_mm + 1e-9
+        rx_rad = splay_y_rad
+        ry_rad = -splay_x_rad
+    else:
+        mask = rest_z_mm >= z_root_rest_mm - 1e-9
+        rx_rad = -splay_y_rad
+        ry_rad = splay_x_rad
+
+    if np.any(mask):
+        rot = _so3_rotation_matrix(rx_rad, ry_rad)
+        out[mask] = pivot_xyz_mm + (out[mask] - pivot_xyz_mm) @ rot.T
+    return out
+
+
 def evaluate_rigid_cfrp_tow_coords(
     spec: ComposedSampleSpec,
     tow: BristleStubPlan,
@@ -35,11 +74,12 @@ def evaluate_rigid_cfrp_tow_coords(
     fr: ReconstructedCFRPFrame,
 ) -> tuple[np.ndarray, bool]:
     """
-    Pure-NumPy piecewise-linear rigid kinematics for one CFRP fiber tow half ('lower' or 'upper').
+    Pure-NumPy SE(3) piecewise-rigid kinematics for one CFRP fiber tow half ('lower' or 'upper').
     Returns (world_coords_mm, hide_render).
 
     Mathematically guaranteed:
-      - Second derivative d^2x/dz^2 == 0 and d^2y/dz^2 == 0 on every segment (strictly straight rigid lines!).
+      - Full 3x3 SO(3) orthogonal hinge rotation on finite-width plies & bristles (zero shear,
+        exact corner-to-corner diagonal & perpendicular dot-product invariance, d^2x/dz^2 == 0).
       - Once tow has snapped (fr.rupture_step_reached >= tow.snap_step_order), lower bristle coordinates
         are 100% invariant across all subsequent frames (zero wobble!), and upper bristle translates
         strictly rigidly with crosshead_disp_mm.
@@ -49,6 +89,9 @@ def evaluate_rigid_cfrp_tow_coords(
     free_l = ms.free_length_mm
     half_l = 0.5 * free_l
     nu = ms.poisson_ratio
+    t_mm = ms.thickness_mm if ms.thickness_mm is not None else ms.width_mm
+    xc_tow = (-0.5 + 0.5 * (tow.x0_frac + tow.x1_frac)) * ms.width_mm
+    yc_tow = (-0.5 + 0.5 * (tow.y0_frac + tow.y1_frac)) * t_mm
 
     x0 = rest_xyz_mm[:, 0]
     y0 = rest_xyz_mm[:, 1]
@@ -67,11 +110,9 @@ def evaluate_rigid_cfrp_tow_coords(
 
     if is_delam_active:
         # Outer ply has split at z_break_mm! Both lower and upper segments are visible;
-        # the delaminated flap side pivots rigidly as a STRAIGHT flat wedge from z_root to z_break_mm!
+        # the delaminated flap side pivots rigidly in SO(3) as a STRAIGHT flat wedge from z_root to z_break_mm!
         z_def, sc = evaluate_elastic_bar_from_strain(fr.eps_uni, z0, free_l, nu)
-        xw = x0 * sc
-        yw = y0 * sc
-        zw = z_def.copy()
+        base_pts = np.column_stack([x0 * sc, y0 * sc, z_def])
 
         flap_half = "upper" if tow.delam_root_sign > 0 else "lower"
         stage_idx = min(len(fp.delam_stages) - 1, tow.delam_tier - 1)
@@ -80,53 +121,68 @@ def evaluate_rigid_cfrp_tow_coords(
         theta_y = math.radians(math.copysign(wedge_deg * 0.45, tow.post_splay_y_deg))
 
         if half == flap_half:
-            # Exact isometric 3D rotation about deformed hinge z_root_def (unit vector ux^2 + uy^2 + uz^2 == 1):
-            ux = math.sin(theta_x) * math.cos(theta_y)
-            uy = math.sin(theta_y)
-            uz = math.cos(theta_x) * math.cos(theta_y)
-            if half == "upper":
-                z_root = min(half_l - 2.0, tow.z_break_mm + fp.debond_length_mm)
-                z_root_def = float(evaluate_elastic_bar_from_strain(fr.eps_uni, np.array([z_root]), free_l, nu)[0][0])
-                arm = np.maximum(0.0, z_root_def - zw)  # arm points along -Z from z_root_def to tip
-                zw = zw + arm * (1.0 - uz)  # shortens axial projection toward z_root_def, preserving exact 3D arm length!
-            else:
-                z_root = max(-half_l + 2.0, tow.z_break_mm - fp.debond_length_mm)
-                z_root_def = float(evaluate_elastic_bar_from_strain(fr.eps_uni, np.array([z_root]), free_l, nu)[0][0])
-                arm = np.maximum(0.0, zw - z_root_def)  # arm points along +Z from z_root_def to tip
-                zw = zw - arm * (1.0 - uz)  # shortens axial projection toward z_root_def, preserving exact 3D arm length!
-            xw = xw + arm * ux
-            yw = yw + arm * uy
+            z_root = (
+                min(half_l - 2.0, tow.z_break_mm + fp.debond_length_mm)
+                if half == "upper"
+                else max(-half_l + 2.0, tow.z_break_mm - fp.debond_length_mm)
+            )
+            z_root_arr, sc_root_arr = evaluate_elastic_bar_from_strain(
+                fr.eps_uni, np.array([z_root], dtype=np.float64), free_l, nu
+            )
+            sc_r = float(sc_root_arr[0])
+            pivot = np.array([xc_tow * sc_r, yc_tow * sc_r, float(z_root_arr[0])], dtype=np.float64)
+            return (
+                _apply_rigid_hinge_so3(
+                    base_pts,
+                    z0,
+                    pivot,
+                    z_root,
+                    flap_half=half,
+                    splay_x_rad=theta_x,
+                    splay_y_rad=theta_y,
+                ),
+                False,
+            )
 
-        return np.column_stack([xw, yw, zw]), False
+        return base_pts, False
 
     # Tow HAS SNAPPED! Instantaneous 1-frame elastic tension release into stationary rigid straight bristles!
-    # Exact isometric 3D rotation (ux^2 + uy^2 + uz^2 == 1) preserves rest bristle fiber length to machine precision!
     theta_x = math.radians(tow.post_splay_x_deg)
     theta_y = math.radians(tow.post_splay_y_deg)
     hinge_span = max(14.0, fp.debond_length_mm)
 
     if half == "lower":
-        ux = math.sin(theta_x) * math.cos(theta_y)
-        uy = math.sin(theta_y)
-        uz = math.cos(theta_x) * math.cos(theta_y)
         z_root = max(-half_l, tow.z_break_mm - hinge_span)
-        arm = np.maximum(0.0, z0 - z_root)
-        xw = x0 + arm * ux
-        yw = y0 + arm * uy
-        zw = z0 - arm * (1.0 - uz)
-        return np.column_stack([xw, yw, zw]), False
+        pivot = np.array([xc_tow, yc_tow, z_root], dtype=np.float64)
+        return (
+            _apply_rigid_hinge_so3(
+                rest_xyz_mm,
+                z0,
+                pivot,
+                z_root,
+                flap_half="lower",
+                splay_x_rad=theta_x,
+                splay_y_rad=theta_y,
+            ),
+            False,
+        )
     else:
         tx_u, ty_u = theta_x * 0.92, theta_y * 0.92
-        ux = math.sin(tx_u) * math.cos(ty_u)
-        uy = math.sin(ty_u)
-        uz = math.cos(tx_u) * math.cos(ty_u)
         z_root = min(half_l, tow.z_break_mm + hinge_span)
-        arm = np.maximum(0.0, z_root - z0)
-        xw = x0 + arm * ux
-        yw = y0 + arm * uy
-        # Upper clamped bristle translates rigidly with the upper crosshead grip!
-        zw = z0 + fr.crosshead_disp_mm + arm * (1.0 - uz)
-        return np.column_stack([xw, yw, zw]), False
+        shifted_rest = np.column_stack([x0, y0, z0 + fr.crosshead_disp_mm])
+        pivot = np.array([xc_tow, yc_tow, z_root + fr.crosshead_disp_mm], dtype=np.float64)
+        return (
+            _apply_rigid_hinge_so3(
+                shifted_rest,
+                z0,
+                pivot,
+                z_root,
+                flap_half="upper",
+                splay_x_rad=tx_u,
+                splay_y_rad=ty_u,
+            ),
+            False,
+        )
 
 
 def _add_rigidbody(scene, obj, body_type: str, *, collision_shape: str = "CONVEX_HULL"):

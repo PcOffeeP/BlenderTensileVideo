@@ -169,6 +169,12 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
             fp.progression_frames is not None and fp.progression_frames >= 1,
             "Complete fracture requires progression_frames >= 1",
         )
+        if ms.material_family == "复材" and fp.progression_frames > 1:
+            n_tows_total = ms.tow_grid[0] * ms.tow_grid[1]
+            _check(
+                fp.progression_frames <= n_tows_total,
+                f"CFRP progression_frames ({fp.progression_frames}) cannot exceed total tow count ({n_tows_total})",
+            )
         tear_onset_s = lt.final_separation_s - (fp.progression_frames - 1) / sc.fps
         _check(tear_onset_s > lt.load_start_s + 0.1, "progression_frames begins before or too close to load_start_s")
         _check(

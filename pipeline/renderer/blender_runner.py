@@ -114,6 +114,47 @@ def _build_bar_mesh_obj(
     return obj, np.array(rest_mm, dtype=np.float64)
 
 
+def compute_post_fracture_gauge_z_mm(
+    g_pts_z_mm: tuple[float, float],
+    gauge_span_mm: tuple[float, float],
+    z_site_mm: float,
+    recoil_shift_mm: float,
+) -> tuple[float, float]:
+    """Attach each gauge mark rigidly to the post-fracture remnant (lower < z_site_mm, upper >= z_site_mm)."""
+    g0, g1 = gauge_span_mm
+    z0_def, z1_def = g_pts_z_mm
+    shift0 = recoil_shift_mm if g0 >= z_site_mm else 0.0
+    shift1 = recoil_shift_mm if g1 >= z_site_mm else 0.0
+    return (z0_def + shift0, z1_def + shift1)
+
+
+def resolve_preserved_mp4_binding(
+    vis_dir: Path,
+    out_dir: Path,
+    sample_id: str,
+    traj_digest: str,
+    spec_digest: str,
+) -> tuple[str | None, str | None]:
+    """Preserve existing verified MP4 path & SHA-256 during keyframe-preview render iff trajectory, spec, and disk MP4 match."""
+    prev_report_path = vis_dir / "render_report.json"
+    existing_mp4 = out_dir / "videos" / f"{sample_id}.mp4"
+    if not (prev_report_path.is_file() and existing_mp4.is_file()):
+        return None, None
+    try:
+        prev_rep = json.loads(prev_report_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None, None
+    prev_mp4_sha = prev_rep.get("mp4_sha256")
+    if (
+        prev_rep.get("trajectory_sha256") == traj_digest
+        and prev_rep.get("render_spec_sha256") == spec_digest
+        and prev_mp4_sha
+        and sha256_file(existing_mp4) == prev_mp4_sha
+    ):
+        return str(existing_mp4), prev_mp4_sha
+    return None, None
+
+
 def _apply_coords_mm(obj, coords_mm: np.ndarray) -> None:
     flat_bu = (coords_mm * MM_TO_BU).astype(np.float32).ravel()
     obj.data.vertices.foreach_set("co", flat_bu)
@@ -266,12 +307,19 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
                 else 2.0 * float(u_post.reshape(nz + 1, ny + 1, nx + 1, 3)[nz, 0, 0, 2])
             )
             elastic_recoil_gap = max(0.0, end_disp_mm - top_plastic_el)
-            high_pts[:, 2] += coast_mm + elastic_recoil_gap
+            recoil_shift = coast_mm + elastic_recoil_gap
+            high_pts[:, 2] += recoil_shift
             _apply_coords_mm(low_obj, low_pts)
             _apply_coords_mm(high_obj, high_pts)
             g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_post)
-            g_low.location.z = float(g_pts[0, 2]) * MM_TO_BU
-            g_high.location.z = (float(g_pts[1, 2]) + coast_mm + elastic_recoil_gap) * MM_TO_BU
+            gz0_mm, gz1_mm = compute_post_fracture_gauge_z_mm(
+                (float(g_pts[0, 2]), float(g_pts[1, 2])),
+                (g0, g1),
+                z_site,
+                recoil_shift,
+            )
+            g_low.location.z = gz0_mm * MM_TO_BU
+            g_high.location.z = gz1_mm * MM_TO_BU
 
     checkup_indices = [
         0,
@@ -409,10 +457,11 @@ def _setup_cfrp_rigid_bullet_actor(scene, spec: ComposedSampleSpec, pkg, rig: St
         c1, _ = evaluate_rigid_cfrp_tow_coords(spec, tow, r_low, "lower", frames[f_post1])
         c2, _ = evaluate_rigid_cfrp_tow_coords(spec, tow, r_low, "lower", frames[f_post2])
         max_post_motion_mm = max(max_post_motion_mm, float(np.max(np.abs(c2 - c1))))
-        # Check colinearity of pivoted portion (every 4-vertex slice shares center)
+        # Check colinearity of pivoted portion (select slices by rest Z coordinate >= z_root)
         centers = c1.reshape(-1, 4, 3).mean(axis=1)
+        rest_z_slices = r_low[:, 2].reshape(-1, 4)[:, 0]
         z_root = max(-half_l, tow.z_break_mm - max(14.0, spec.failure_post.debond_length_mm))
-        active_pts = centers[centers[:, 2] >= z_root + 0.5]
+        active_pts = centers[rest_z_slices >= z_root - 1e-6]
         if len(active_pts) >= 3:
             p_a, p_b = active_pts[0], active_pts[-1]
             span = p_b - p_a
@@ -583,6 +632,11 @@ def run_blender_render(spec_json: Path, out_dir: Path, *, render_video: bool = F
     traj_digest = compute_trajectory_digest(pkg)
     spec_digest = compute_spec_digest(spec)
     rendered_unique_frames = len(saved_checkups)
+
+    if not render_video:
+        mp4_path, mp4_sha256 = resolve_preserved_mp4_binding(
+            vis_dir, out_dir, spec.sample_id, traj_digest, spec_digest
+        )
 
     # 2. Optional full MP4 sequence rendering
     if render_video:

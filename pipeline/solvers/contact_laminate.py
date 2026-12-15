@@ -272,7 +272,8 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
     eps_max = ms.failure_eng_strain or 0.0118
 
     nx_tows, ny_tows = ms.tow_grid
-    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed, progression_frames=prog_frames)
+    tow_seed = lt.basis_physics_seed if lt.basis_physics_seed is not None else spec.seed
+    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, tow_seed, progression_frames=prog_frames)
     tow_areas = np.outer(raw_w, raw_t).ravel()  # sums to 1.0
 
     # Surviving load-bearing area ratio at each progressive rupture frame df = 0 .. prog_frames-1
@@ -584,26 +585,59 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
     rows = load_curve_csv_rows(csv_path)
     ms = spec.material_specimen
     peak_load = max(r["load_kN"] for r in rows) or 1.0
+    g_unit, _ = _measure_elastic_elongations(1.0, ms.free_length_mm, ms.gauge_span_mm)
+    gauge_factor = max(1e-9, g_unit / ms.gauge_length_mm)
 
-    delam_drops: list[int] = []
     tear_start_idx: int | None = None
     full_sep_idx: int | None = None
-    seen_peak = False
-    drop_thresh = -0.016 * peak_load
+    seen_load = False
 
+    # 1. Locate exact progressive tow-rupture onset via first surviving load-bearing cross-section loss
     for k in range(1, len(rows)):
-        prev, cur = rows[k - 1], rows[k]
-        if cur["load_kN"] > 0.60 * peak_load:
-            seen_peak = True
-        dload = cur["load_kN"] - prev["load_kN"]
-        if tear_start_idx is None and dload < drop_thresh and cur["load_kN"] > 0.45 * peak_load and cur["min_area_ratio"] >= 0.88:
-            if not delam_drops or (k - delam_drops[-1]) > 8:
-                delam_drops.append(k)
-        if seen_peak and tear_start_idx is None:
-            if cur["min_area_ratio"] < 0.85 or (cur["load_kN"] < 0.55 * peak_load and dload < -0.08 * peak_load) or cur["load_kN"] <= 1e-5:
+        cur = rows[k]
+        if cur["load_kN"] > 0.15 * peak_load:
+            seen_load = True
+        if seen_load and tear_start_idx is None:
+            eps_est = cur["extensometer_strain"] / gauge_factor
+            poisson_area = (1.0 - ms.poisson_ratio * eps_est) ** 2
+            surv_est = cur["min_area_ratio"] / max(1e-9, poisson_area)
+            if surv_est < 0.995 or cur["local_neck_ratio"] < 0.995 or cur["load_kN"] <= 1e-5:
                 tear_start_idx = k
         if tear_start_idx is not None and full_sep_idx is None and cur["load_kN"] <= 1e-5:
             full_sep_idx = k
+
+    # 2. Detect delamination step-drops before tear_start_idx via local load baseline & multi-frame cumulative drop
+    pre_tear_end = tear_start_idx if tear_start_idx is not None else len(rows)
+    delam_drops: list[int] = []
+    for k in range(2, pre_tear_end):
+        prev2, prev, cur = rows[k - 2], rows[k - 1], rows[k]
+        base_load = prev["load_kN"]
+        if base_load <= 0.10 * peak_load or prev["extensometer_strain"] <= 1e-4 or cur["extensometer_strain"] <= 1e-4:
+            continue
+        if delam_drops and (k - delam_drops[-1]) <= 5:
+            continue
+
+        dload_cur = cur["load_kN"] - base_load
+        dload_prev = base_load - prev2["load_kN"]
+        win_end = min(pre_tear_end, k + 3)
+        min_win_load = min(rows[m]["load_kN"] for m in range(k, win_end))
+        rel_cum_load_drop = (base_load - min_win_load) / max(1e-6, base_load)
+
+        k_prev = base_load / prev["extensometer_strain"]
+        k_cur = cur["load_kN"] / cur["extensometer_strain"]
+        nxt = rows[min(pre_tear_end - 1, k + 1)]
+        k_next = nxt["load_kN"] / max(1e-9, nxt["extensometer_strain"])
+        sec_drop_1 = (k_cur - k_prev) / max(1e-9, k_prev)
+        sec_drop_2 = (k_next - k_prev) / max(1e-9, k_prev)
+
+        is_local_load_drop = dload_cur < 0.0 and dload_prev >= -1e-6 and rel_cum_load_drop >= 0.004
+        is_early_stiffness_step = (
+            sec_drop_1 <= -0.0035
+            and sec_drop_2 <= -0.0075
+            and (dload_cur - dload_prev) < -0.002 * base_load
+        )
+        if is_local_load_drop or is_early_stiffness_step:
+            delam_drops.append(k)
 
     is_intact = spec.failure_post.outcome == "未呈现破坏"
     if not is_intact and (tear_start_idx is None or full_sep_idx is None):

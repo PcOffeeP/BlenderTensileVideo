@@ -110,6 +110,7 @@ class LoadingTimelineBlock:
     solver_backend: SolverKind = "calculix_3d"
     measured_deformation: MeasuredDeformation = MeasuredDeformation()
     basis_trajectory_id: str | None = None  # Required for Track 2 time-remapping reuse
+    basis_physics_seed: int | None = None   # Populated by remap_basis_trajectory so tow partitions match basis CSV
 
 
 @dataclass(frozen=True)

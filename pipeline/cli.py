@@ -22,7 +22,7 @@ from typing import Any
 
 from pipeline.blocks.definitions import PARAMETER_64_MAP, ComposedSampleSpec, MeasuredDeformation
 from pipeline.blocks.validator import ValidationError, audit_isolation_pool_disjointness, validate_sample
-from pipeline.presets import compose_sample, list_presets, load_composition
+from pipeline.presets import _deep_merge, compose_sample, list_presets, load_composition
 from pipeline.renderer.sync_composer import compose_sync_verification_video
 from pipeline.renderer.verify import verify_rendered_sample, verify_trajectory_physics
 from pipeline.solvers import solve_trajectory
@@ -38,15 +38,27 @@ def merge_render_spec(requested_spec: ComposedSampleSpec, pkg: TrajectoryPackage
     that have not been re-solved into `pkg`.
     """
     solved = pkg.populated_spec
+    if (
+        requested_spec.loading_timeline.basis_physics_seed is not None
+        and requested_spec.loading_timeline.basis_physics_seed != solved.loading_timeline.basis_physics_seed
+    ):
+        raise ValidationError("Track 2 basis_physics_seed mismatch relative to solved TrajectoryPackage")
     empty_md = MeasuredDeformation()
-    req_lt = replace(requested_spec.loading_timeline, measured_deformation=empty_md)
-    sol_lt = replace(solved.loading_timeline, measured_deformation=empty_md)
-    # Note: for Track 2 remapped packages, delam_stages trigger_s on `solved` were remapped from basis;
-    # compare delam_stages structural fields excluding remapped trigger_s when track == '2'.
+    req_lt = replace(requested_spec.loading_timeline, measured_deformation=empty_md, basis_physics_seed=None)
+    sol_lt = replace(solved.loading_timeline, measured_deformation=empty_md, basis_physics_seed=None)
+    # For Track 2 remapped packages, ONLY delam_stages trigger_s were remapped from basis;
+    # all physical DelamStage parameters (stiffness_drop_frac, wedge_angle_deg, peeled_outer_tows, eject_early_slivers)
+    # must match `solved` or trigger a re-solve error!
     req_fp = requested_spec.failure_post
     sol_fp = solved.failure_post
     if solved.track == "2" and len(req_fp.delam_stages) == len(sol_fp.delam_stages):
-        req_fp = replace(req_fp, delam_stages=sol_fp.delam_stages)
+        req_fp = replace(
+            req_fp,
+            delam_stages=tuple(
+                replace(rq_st, trigger_s=sol_st.trigger_s)
+                for rq_st, sol_st in zip(req_fp.delam_stages, sol_fp.delam_stages)
+            ),
+        )
 
     physics_changed = (
         requested_spec.sample_id != solved.sample_id
@@ -145,9 +157,13 @@ def run_static_audit() -> dict[str, Any]:
 
 def _resolve_spec_from_args(args: argparse.Namespace) -> ComposedSampleSpec:
     overrides = json.loads(args.overrides) if getattr(args, "overrides", None) else None
+    allow_d2_d6 = getattr(args, "command", None) in ("render", "sync-video")
     if getattr(args, "spec_json", None):
-        spec = ComposedSampleSpec.from_json(Path(args.spec_json))
-        validate_sample(spec)
+        raw_dict = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
+        if overrides:
+            raw_dict = _deep_merge(raw_dict, overrides)
+        spec = ComposedSampleSpec.from_dict(raw_dict)
+        validate_sample(spec, allow_populated_d2_d6=allow_d2_d6)
         return spec
     if getattr(args, "composition", None):
         return load_composition(args.composition, overrides=overrides)
@@ -265,8 +281,14 @@ def main(argv: list[str] | None = None) -> None:
         spec = _resolve_spec_from_args(args)
         pkg = load_trajectory_package(args.out_dir, spec.sample_id)
         effective_spec = merge_render_spec(spec, pkg)
-        # Pre-check provenance hashes BEFORE piping frames so stale MP4s cannot pair with re-solved curves!
-        verify_rendered_sample(pkg, args.out_dir, require_video=True, render_spec=effective_spec)
+        # Pre-check primary MP4 + trajectory/spec hashes BEFORE piping frames (do not validate old sync MP4 about to be replaced)
+        verify_rendered_sample(
+            pkg,
+            args.out_dir,
+            require_video=True,
+            render_spec=effective_spec,
+            check_sync_video=False,
+        )
         pure_mp4 = args.out_dir / "videos" / f"{effective_spec.sample_id}.mp4"
         sync_mp4 = args.out_dir / "videos" / f"{effective_spec.sample_id}_sync_verify.mp4"
         strip_jpg = args.out_dir / "videos" / f"{effective_spec.sample_id}_decoded_strip.jpg"
@@ -277,6 +299,12 @@ def main(argv: list[str] | None = None) -> None:
             sync_mp4,
             decoded_strip_jpg=strip_jpg,
         )
-        ver = verify_rendered_sample(pkg, args.out_dir, require_video=True, render_spec=effective_spec)
+        ver = verify_rendered_sample(
+            pkg,
+            args.out_dir,
+            require_video=True,
+            render_spec=effective_spec,
+            check_sync_video=True,
+        )
         print(json.dumps({"ok": True, "sync": comp_rep, "verification": ver}, ensure_ascii=False, indent=2))
         return

@@ -168,14 +168,16 @@ def build_downstream_timeline_entry(
     # Locate first pre-fracture frame meeting DEC-009 local necking threshold (local_neck_ratio <= 0.85)
     f_neck: int | None = None
     if fp.mechanism == "韧性断裂" and lt.measured_deformation.strain_distribution == "局部集中":
-        if csv_rows is not None:
-            limit_f = f_post if f_post is not None else len(csv_rows)
-            for r in csv_rows[:limit_f]:
-                if r["load_kN"] > 1e-4 and r["local_neck_ratio"] <= 0.85:
-                    f_neck = int(r["frame_idx"])
-                    break
-        elif lt.first_event_s is not None:
-            f_neck = round(lt.first_event_s * fps)
+        if csv_rows is None:
+            raise ValueError(
+                f"csv_rows is required in build_downstream_timeline_entry for localized ductile specimen "
+                f"{spec.sample_id!r} to derive DEC-009 local_neck_ratio <= 0.85 t_necking_start"
+            )
+        limit_f = f_post if f_post is not None else len(csv_rows)
+        for r in csv_rows[:limit_f]:
+            if r["load_kN"] > 1e-4 and r["local_neck_ratio"] <= 0.85:
+                f_neck = int(r["frame_idx"])
+                break
 
     fold_label = "virtual_train" if spec.pool == "train" else "virtual_eval"
     cuts = sorted({0, len(pts_table) // 2, *( [f_pre, f_post] if f_post is not None else [] ), len(pts_table) - 1})
@@ -229,6 +231,7 @@ def verify_rendered_sample(
     *,
     require_video: bool = True,
     render_spec: ComposedSampleSpec | None = None,
+    check_sync_video: bool = False,
 ) -> dict[str, Any]:
     """End-to-end verification of solved physics, provenance hashes, Bullet telemetry, and encoded MP4s."""
     active_spec = render_spec or pkg.populated_spec
@@ -303,11 +306,18 @@ def verify_rendered_sample(
         result["pure_mp4"] = {k: v for k, v in p_info.items() if k != "pts_table"}
         result["timeline_entry"] = timeline_entry
 
-        sync_mp4 = out_dir / "videos" / f"{active_spec.sample_id}_sync_verify.mp4"
-        if sync_mp4.is_file():
+        if check_sync_video:
+            sync_mp4 = out_dir / "videos" / f"{active_spec.sample_id}_sync_verify.mp4"
+            if not sync_mp4.is_file():
+                raise FileNotFoundError(f"Missing sync verification MP4: {sync_mp4}")
             s_info = probe_mp4_stream(sync_mp4)
-            if s_info["nb_frames"] != active_spec.total_frames or s_info["width"] != exp_w + 640:
+            if (
+                s_info["nb_frames"] != active_spec.total_frames
+                or s_info["width"] != exp_w + 640
+                or s_info["height"] != exp_h
+            ):
                 raise AssertionError(f"Sync MP4 stream mismatch: {s_info}")
+            result["sync_mp4"] = {k: v for k, v in s_info.items() if k != "pts_table"}
             result["sync_mp4"] = {k: v for k, v in s_info.items() if k != "pts_table"}
 
     return result
