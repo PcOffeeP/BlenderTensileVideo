@@ -612,7 +612,12 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
     for k in range(2, pre_tear_end):
         prev2, prev, cur = rows[k - 2], rows[k - 1], rows[k]
         base_load = prev["load_kN"]
-        if base_load <= 0.10 * peak_load or prev["extensometer_strain"] <= 1e-4 or cur["extensometer_strain"] <= 1e-4:
+        if (
+            base_load <= 0.005 * peak_load
+            or prev2["extensometer_strain"] <= 2e-5
+            or prev["extensometer_strain"] <= 2e-5
+            or cur["extensometer_strain"] <= 2e-5
+        ):
             continue
         if delam_drops and (k - delam_drops[-1]) <= 2:
             continue

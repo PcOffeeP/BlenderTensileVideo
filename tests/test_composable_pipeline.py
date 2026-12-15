@@ -917,7 +917,7 @@ def test_round2_asymmetric_gauge_remnant_attachment_and_so3_finite_width_ply_rig
         full_sep_frame=cfrp_rec["full_sep_frame"],
     )
     fr_open = cfrp_rec["frames"][380]  # Stage 2 open under actual strain
-    fr_closed = replace(fr_open, wedge_open_frac=0.0)
+    fr_closed = replace(fr_open, active_delam_stage=0, wedge_open_frac=0.0)
     w_mm = cfrp_spec.material_specimen.width_mm
     t_mm = cfrp_spec.material_specimen.thickness_mm or w_mm
     half_l = 0.5 * cfrp_spec.material_specimen.free_length_mm
@@ -942,8 +942,11 @@ def test_round2_asymmetric_gauge_remnant_attachment_and_so3_finite_width_ply_rig
                 ],
                 dtype=np.float64,
             )
-            pts_closed, _ = evaluate_rigid_cfrp_tow_coords(cfrp_spec, tow, corners, flap_half, fr_closed)
+            fr_tier_closed = replace(fr_open, active_delam_stage=tow.delam_tier, wedge_open_frac=0.0)
+            pts_closed, _ = evaluate_rigid_cfrp_tow_coords(cfrp_spec, tow, corners, flap_half, fr_tier_closed)
             pts_open, _ = evaluate_rigid_cfrp_tow_coords(cfrp_spec, tow, corners, flap_half, fr_open)
+            # Ensure tip genuinely rotated open relative to un-hinged reference
+            assert float(np.linalg.norm(pts_open[1] - pts_closed[1])) > 0.5
 
             # All pairwise distances (including 2D face diagonal H0-T1 and 3D space diagonal H0-T2) must match!
             for i_a in range(4):
@@ -1105,6 +1108,148 @@ def test_cloud_codex_tier_open_jaw_compliance_fea_cutoff_spatial_zs_and_deferred
     )
     with pytest.raises(ValueError, match="below configured failure_true_strain"):
         solve_calculix_3d(high_et_spec, tmp_path, force_rerun=False, plot_checkup=False)
+
+
+def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarantine(tmp_path: Path):
+    base_cfrp = load_composition("t1b_anom_cfrp_delam")
+    st0, st1 = base_cfrp.failure_post.delam_stages
+
+    # 1. Early delamination at 1.5s (F45 -> F46 drop at ~8.49% peak load) detected for both 9.5% and 4% drop;
+    #    bidirectional check: removing stage 1 detects ONLY [364].
+    for drop_val, sid in ((0.095, "t1b_early_095"), (0.04, "t1b_early_040")):
+        early_spec = replace(
+            base_cfrp,
+            sample_id=sid,
+            loading_timeline=replace(base_cfrp.loading_timeline, first_event_s=1.5),
+            failure_post=replace(
+                base_cfrp.failure_post,
+                delam_stages=(replace(st0, trigger_s=1.5, stiffness_drop_frac=drop_val), st1),
+            ),
+        )
+        validate_sample(early_spec)
+        early_pkg = solve_trajectory(early_spec, tmp_path, plot_checkup=False)
+        early_rec = reconstruct_cfrp_from_csv(early_pkg.csv_path, early_spec)
+        assert early_rec["delam_drop_frames"] == [46, 364]
+
+    single_stage_spec = replace(
+        base_cfrp,
+        sample_id="t1b_single_364",
+        loading_timeline=replace(base_cfrp.loading_timeline, first_event_s=12.1),
+        failure_post=replace(base_cfrp.failure_post, delam_stages=(st1,)),
+    )
+    single_pkg = solve_trajectory(single_stage_spec, tmp_path, plot_checkup=False)
+    single_rec = reconstruct_cfrp_from_csv(single_pkg.csv_path, single_stage_spec)
+    assert single_rec["delam_drop_frames"] == [364]
+
+    # 2. Track 2 compressing 10.6s/10.7s basis stages into 8.5s separation preserves >=3-frame stage gap & reconstructs both;
+    #    impossibly short Track 2 window fails BEFORE writing CSV/NPZ/meta files!
+    b_close = compose_sample(
+        sample_id="t1a_cfrp_106_107",
+        title_zh="1A Close Delam Basis",
+        track="1A",
+        archetype="A07",
+        seed=700000077,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline="t1b_cfrp_delam_burst_20s",
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="train_eevee_industrial_slate",
+        overrides={
+            "studio_camera_imaging": {"surface_finish": "单向/编织碳纤"},
+            "failure_post": {
+                "delam_stages": [
+                    {**st0.__dict__, "trigger_s": 10.6},
+                    {**st1.__dict__, "trigger_s": 10.7},
+                ]
+            },
+        },
+    )
+    solve_trajectory(b_close, tmp_path, plot_checkup=False)
+
+    t2_compressed = compose_sample(
+        sample_id="vtrain_cfrp_85s_compressed",
+        title_zh="Track 2 Compressed 8.5s",
+        track="2",
+        archetype="A07",
+        seed=200000077,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline={
+            "preset_id": "t2_short",
+            "displacement_profile": "近似匀速",
+            "duration_s": 12.0,
+            "load_start_s": 0.6,
+            "first_event_s": 6.4,
+            "final_separation_s": 8.5,
+            "post_observe_s": 3.5,
+            "solver_backend": "basis_remap",
+            "measured_deformation": {},
+            "basis_trajectory_id": "t1a_cfrp_106_107",
+        },
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="track2_workbench_fast",
+        overrides={
+            "failure_post": {
+                "delam_stages": [
+                    {**st0.__dict__, "trigger_s": 6.4},
+                    {**st1.__dict__, "trigger_s": 6.6},
+                ]
+            }
+        },
+    )
+    t2_comp_pkg = solve_trajectory(t2_compressed, tmp_path, plot_checkup=False)
+    verify_trajectory_physics(t2_comp_pkg)
+    rem_trigs = [st.trigger_s for st in t2_comp_pkg.populated_spec.failure_post.delam_stages]
+    assert rem_trigs[1] - rem_trigs[0] >= 3.0 / 30.0 - 1e-9
+    t2_comp_rec = reconstruct_cfrp_from_csv(t2_comp_pkg.csv_path, t2_comp_pkg.populated_spec)
+    assert len(t2_comp_rec["delam_drop_frames"]) == 2
+
+    # Impossibly tight Track 2 loading window (passes continuous input check at 24fps, but lacks integer frame room)
+    # fails inside remap_basis_trajectory BEFORE writing any CSV/NPZ/meta files!
+    t2_too_tight = replace(
+        t2_compressed,
+        sample_id="vtrain_cfrp_too_tight_no_files",
+        studio_camera_imaging=replace(t2_compressed.studio_camera_imaging, fps=24),
+        loading_timeline=replace(
+            t2_compressed.loading_timeline,
+            duration_s=5.5,
+            load_start_s=1.0,
+            first_event_s=1.26,
+            final_separation_s=1.68,
+            post_observe_s=3.82,
+        ),
+        failure_post=replace(
+            t2_compressed.failure_post,
+            delam_stages=(
+                replace(st0, trigger_s=1.255),
+                replace(st1, trigger_s=1.385),
+            ),
+        ),
+    )
+    validate_sample(t2_too_tight)
+    with pytest.raises(ValidationError, match="too short"):
+        solve_trajectory(t2_too_tight, tmp_path, plot_checkup=False)
+    assert not (tmp_path / "curves" / "vtrain_cfrp_too_tight_no_files.csv").exists()
+    assert not (tmp_path / "trajectories" / "vtrain_cfrp_too_tight_no_files_field.npz").exists()
+
+    # 3. Direct 1A/1B or input specs specifying basis_physics_seed (e.g. smuggling Val seed 900000002 into 1A) rejected!
+    with pytest.raises(ValidationError, match="basis_physics_seed"):
+        compose_sample(
+            sample_id="t1a_smuggled_val_seed",
+            title_zh="Illegal Val Physics Seed",
+            track="1A",
+            archetype="A07",
+            seed=700000055,
+            material_specimen="t700_cfrp_laminate_20tow",
+            apparatus_clamp="train_dual_col_bolted_clamped",
+            loading_timeline="t1b_cfrp_delam_burst_20s",
+            failure_post="cfrp_rigid_wedge_bullet_burst",
+            studio_camera_imaging="train_eevee_industrial_slate",
+            overrides={
+                "studio_camera_imaging": {"surface_finish": "单向/编织碳纤"},
+                "loading_timeline": {"basis_physics_seed": 900000002},
+            },
+        )
 
 
 @pytest.mark.blender

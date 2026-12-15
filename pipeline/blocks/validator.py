@@ -128,9 +128,15 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
 
     # 4. Dependent Deformation D2-D6 Control Rule (Q4) & Dual Solver Routing (Q5)
     md = lt.measured_deformation
+    if not allow_populated_d2_d6:
+        _check(
+            lt.basis_physics_seed is None,
+            "basis_physics_seed is solver-derived from Track 1A basis during Track 2 remapping and cannot be set in input specs",
+        )
     if spec.track in ("1A", "1B"):
         _check(lt.solver_backend in ("calculix_3d", "contact_laminate"), f"1A/1B requires physics solver: {lt.solver_backend}")
         _check(lt.basis_trajectory_id is None, "1A/1B must solve physics directly, not remap basis_trajectory_id")
+        _check(lt.basis_physics_seed is None, "1A/1B direct physics solve forbids basis_physics_seed")
         if not allow_populated_d2_d6:
             for f in fields(md):
                 _check(
@@ -142,6 +148,11 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
             lt.solver_backend == "basis_remap" and bool(lt.basis_trajectory_id),
             "Track 2 must set solver_backend='basis_remap' and reference a Track 1A basis_trajectory_id",
         )
+        if lt.basis_physics_seed is not None:
+            _check(
+                700_000_000 <= lt.basis_physics_seed < 800_000_000,
+                f"Track 2 basis_physics_seed must belong to Track 1A seed range [700M, 800M), got {lt.basis_physics_seed}",
+            )
 
     if ac.clamp_state == "未夹紧":
         _check(
@@ -230,11 +241,16 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
     if fp.delam_stages:
         _check(ms.material_family == "复材" and fp.delam_opening_style == "rigid_straight_wedge", "Delam stages require CFRP rigid_straight_wedge")
         prev_t = lt.load_start_s
+        load_window_s = (lt.final_separation_s if lt.final_separation_s is not None else lt.duration_s) - lt.load_start_s
+        min_first_delam_s = lt.load_start_s + max(0.25, 0.055 * load_window_s)
         cum_drop = 0.0
         min_stage_gap_s = 3.0 / sc.fps
         for idx_st, st in enumerate(fp.delam_stages):
             if idx_st == 0:
-                _check(st.trigger_s > prev_t, f"Non-monotonic delam_stages trigger_s: {st.trigger_s} <= {prev_t}")
+                _check(
+                    st.trigger_s >= min_first_delam_s - 1e-9,
+                    f"First delam_stage trigger_s ({st.trigger_s}) must follow toe-in ramp (>= {min_first_delam_s:.4f}s)",
+                )
             else:
                 _check(
                     st.trigger_s >= prev_t + min_stage_gap_s - 1e-9,

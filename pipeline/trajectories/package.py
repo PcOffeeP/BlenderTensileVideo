@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from pipeline.blocks.definitions import ComposedSampleSpec, DelamStage, MeasuredDeformation
-from pipeline.blocks.validator import ValidationError
+from pipeline.blocks.validator import ValidationError, validate_sample
 
 CSV_COLUMNS: tuple[str, ...] = (
     "frame_idx",
@@ -198,18 +198,60 @@ def remap_basis_trajectory(
     t_tear_start = t_sep - (prog - 1) if is_fractured else (t_total - 1)
 
     # Proportionally scale delamination stage triggers onto Track 2's pre-tear loading span
+    # while guaranteeing >= 3 frames separation and valid post-toe-in / pre-tear bounds BEFORE writing files!
     b_load_span = max(1, (b_tear_start - 1) - b_start)
     t_load_span = max(1, (t_tear_start - 1) - t_start)
-    b_delam_knots: list[int] = []
+    b_delam_knots: list[int] = [round(b_st.trigger_s * b_fps) for b_st in b_spec.failure_post.delam_stages]
     t_delam_knots: list[int] = []
     remapped_delam_stages: list[DelamStage] = []
-    for b_st, t_st in zip(b_spec.failure_post.delam_stages, spec.failure_post.delam_stages):
-        bf = round(b_st.trigger_s * b_fps)
-        rel = (bf - b_start) / b_load_span
-        tf = t_start + max(4, min(t_load_span - 6, round(rel * t_load_span)))
-        b_delam_knots.append(bf)
-        t_delam_knots.append(tf)
-        remapped_delam_stages.append(replace(t_st, trigger_s=round(tf / t_fps, 6)))
+    n_stages = len(b_delam_knots)
+    if n_stages > 0:
+        t_window_s = (t_lt.final_separation_s if t_lt.final_separation_s is not None else t_lt.duration_s) - t_lt.load_start_s
+        min_first_s = t_lt.load_start_s + max(0.25, 0.055 * t_window_s)
+        min_first_f = max(t_start + 4, int(np.ceil(min_first_s * t_fps)))
+        max_last_f = (
+            min(t_tear_start - 4, int(np.floor((t_lt.final_separation_s - ((prog - 1) / t_fps) - 0.2) * t_fps)) - 1)
+            if (is_fractured and t_lt.final_separation_s is not None)
+            else (t_total - 6)
+        )
+        if min_first_f + 3 * (n_stages - 1) > max_last_f:
+            raise ValidationError(
+                f"Track 2 loading span ({t_load_span} frames) is too short to fit {n_stages} delamination stages "
+                f"with >= 3-frame spacing (min_first_f={min_first_f}, max_last_f={max_last_f})"
+            )
+        raw_tfs = [
+            t_start + round(((bf - b_start) / b_load_span) * t_load_span)
+            for bf in b_delam_knots
+        ]
+        proj_tfs = [0] * n_stages
+        proj_tfs[0] = max(min_first_f, raw_tfs[0])
+        for idx_s in range(1, n_stages):
+            proj_tfs[idx_s] = max(proj_tfs[idx_s - 1] + 3, raw_tfs[idx_s])
+        proj_tfs[-1] = min(max_last_f, proj_tfs[-1])
+        for idx_s in range(n_stages - 2, -1, -1):
+            proj_tfs[idx_s] = min(proj_tfs[idx_s], proj_tfs[idx_s + 1] - 3)
+        t_delam_knots = proj_tfs
+        for t_st, tf in zip(spec.failure_post.delam_stages, t_delam_knots):
+            remapped_delam_stages.append(replace(t_st, trigger_s=round(tf / t_fps, 6)))
+
+    basis_md: MeasuredDeformation = b_spec.loading_timeline.measured_deformation
+    inherited_phys_seed = (
+        b_spec.loading_timeline.basis_physics_seed
+        if b_spec.loading_timeline.basis_physics_seed is not None
+        else b_spec.seed
+    )
+    spec_with_stages = replace(
+        spec,
+        loading_timeline=replace(spec.loading_timeline, basis_physics_seed=inherited_phys_seed),
+        failure_post=(
+            replace(spec.failure_post, delam_stages=tuple(remapped_delam_stages))
+            if remapped_delam_stages
+            else spec.failure_post
+        ),
+    )
+    populated_spec = spec_with_stages.with_measured_deformation(replace(basis_md))
+    # Fail closed BEFORE writing any CSV / NPZ / meta files if remapped spec violates any block invariant!
+    validate_sample(populated_spec, allow_populated_d2_d6=True)
 
     # Build piecewise knot anchors preserving 1-to-1 discrete steps across delamination drops & progressive tearing
     t_knots = [0, t_start]
@@ -306,23 +348,6 @@ def remap_basis_trajectory(
     npz_path = out_dir / "trajectories" / f"{spec.sample_id}_field.npz"
     npz_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(npz_path, **remapped_npz)
-
-    basis_md: MeasuredDeformation = b_spec.loading_timeline.measured_deformation
-    inherited_phys_seed = (
-        b_spec.loading_timeline.basis_physics_seed
-        if b_spec.loading_timeline.basis_physics_seed is not None
-        else b_spec.seed
-    )
-    spec_with_stages = replace(
-        spec,
-        loading_timeline=replace(spec.loading_timeline, basis_physics_seed=inherited_phys_seed),
-        failure_post=(
-            replace(spec.failure_post, delam_stages=tuple(remapped_delam_stages))
-            if remapped_delam_stages
-            else spec.failure_post
-        ),
-    )
-    populated_spec = spec_with_stages.with_measured_deformation(replace(basis_md))
     summary = {
         **basis_pkg.summary,
         "remapped_from": basis_pkg.sample_id,

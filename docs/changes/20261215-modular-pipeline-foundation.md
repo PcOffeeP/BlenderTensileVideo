@@ -11,7 +11,8 @@
 - [x] Step 3 (`858b830`): 实现 `pipeline/` 可组合子模块（`blocks`、`presets`、`solvers`、`trajectories`、`fracture_rb`、`studios`、`renderer`、`cli`）、19 份原子 JSON 积木/组合预设包与离线单测（`tests/test_composable_pipeline.py`），同步接入 `.github/workflows/pr-checks.yml`。
 - [x] Step 4 (`1d56c18`): 修复首轮 `pr-guard-review` 与云端审查发现的全部边界问题（禁止 Track 2 借用 1B 禁训轨迹底座、重映射完整保留多步断束与等长 `.npz` 通道、对齐 `G4` 为精确完全分离帧并支持任意 `progression_frames`、三维等长铰链旋转消除剥离片虚伸长、随载荷峰值自适应缩放分层检测阈值并支持未破坏层合板、支持非对称标距与偏心缺陷三维有限元场求解提取 `D6`、金属 `local_neck_ratio <= 0.85` 颈缩预警时刻 `F396/13.2s` 与完整 `SourceTimeline` 字段兼容、成片/遥测与轨迹配置 SHA-256 强绑定、CLI `render --overrides` 透传与物理变更拦截、单柱悬臂机架与销轴夹具独立三维装配、以及 `pipeline/__init__.py` 惰性加载），同步重刷 `_work/modular-pipeline/` 全套成片与时间轴。
 - [x] Step 5 (`b89dd8e`): 修复第 2 轮 `pr-guard-review` 指出的 9 项组合边界问题（局部载荷基线与多帧累计降幅识别 `1%–4%` 小幅分层、首次存活承载截面损失零延迟定位 20 步逐束断裂起点并拒绝超束数 `progression_frames`、Track 2 重映射真实执行 `coasting_disp_mm` 续行位移并继承底座断束物理种子 `basis_physics_seed`、`--spec-json` 与 `--overrides` 统一合并并仅豁免 Track 2 重映射 `trigger_s`、`build_downstream_timeline_entry` 缺失曲线时对局部颈缩金属显式报错防早标、`sync-video` 合成前仅校验主片并在合成后校验新联动片、`render` 关键帧预览在轨迹/配置/磁盘成片哈希一致时保留既有 `mp4_sha256`、断后标距线按相对断口位置归属上下残段保持间距恒定、以及有限宽度剥离铺层与断茬完整三维 `SO(3)` 正交铰链旋转消除横向剪切），补齐全部回归单测并重刷 `_work/modular-pipeline/` 成片与哈希凭证。
-- [x] Step 6: 修复云端审查增量指出的 6 项物理与配置边界（多级分层开启时保持前序已开铺层 100% 张角不回缩、正常夹紧金属/复材上夹头位移扣除机架柔度 `F/K_m` 消除夹口伪滑移、CalculiX 完整断裂强制核验真应变达到 `failure_true_strain`、Track 2 重映射按显式时间通道名过滤保护与总帧数同长的空间网格数组 `zs`、显式拒绝 Milestone 2 尚未启用的非默认运动轴/双向对拉及遮挡失焦成像异常、支持 ≥3 帧紧邻双级分层识别），补齐 226 项单测并刷新受影响成片。
+- [x] Step 6 (`09ef45a`): 修复云端审查增量指出的 6 项物理与配置边界（多级分层开启时保持前序已开铺层 100% 张角不回缩、正常夹紧金属/复材上夹头位移扣除机架柔度 `F/K_m` 消除夹口伪滑移、CalculiX 完整断裂强制核验真应变达到 `failure_true_strain`、Track 2 重映射按显式时间通道名过滤保护与总帧数同长的空间网格数组 `zs`、显式拒绝 Milestone 2 尚未启用的非默认运动轴/双向对拉及遮挡失焦成像异常、支持 ≥3 帧紧邻双级分层识别），补齐 226 项单测并刷新受影响成片。
+- [x] Step 7: 修复第 3 轮复审指出的 3 项边界（支持 `1.5s` 低载早期分层检出、Track 2 重映射在落盘前投影并保证多层分层 ≥3 帧间距且空间不足时先报错不写脏文件、禁止输入配方手工传入或跨池注入 `basis_physics_seed`），通过 227 项单测。
 
 ## 准入检查实测结果
 
@@ -20,7 +21,7 @@
 - **静态架构、无三方包隔离与自动化单测门禁**：
   - `python3 -B -S -m pipeline.gates.anti_leakage --check-plans`：纯标准库解释器（`-S` 无 NumPy）下零破坏通过；
   - `python -m pipeline audit`：`ok = true`，64 项参数（`A1–J8`）1 对 1 完整映射，Train/Val 四类资产池互斥校验全绿，4 份预置组合配方校验通过；
-  - `pytest -q -m "not blender"`：**226 passed, 2 deselected**；
+  - `pytest -q -m "not blender"`：**227 passed, 2 deselected**；
   - `pytest -q tests/test_composable_pipeline.py -m blender`：**1 passed**（实机无头 Blender 5.2.1 核验单柱悬臂机架 `Train_SingleCantileverCol`、销轴夹头 `Train_LowerGrip_ClevisPin` 独立装配，以及非对称标距 `[5, 45] mm` 断后残段恒间距回调）。
 - **视频/样本物理与目视核对（产物位于 gitignored `_work/modular-pipeline/`，均带 `trajectory_sha256` / `render_spec_sha256` / `mp4_sha256` 三重哈希绑定）**：
   1. **`t1a_metal_ductile_fea`（Track 1A · 金属延性颈缩）**：CalculiX 2.23 三维 `C3D8I` 77 步收敛，二分截断于真应变 `0.800000`（峰值载荷 `16.3386 kN`、`UTS = 435.70 MPa`），从三维场实测回填 `D2–D6`；导出时间轴按 `local_neck_ratio <= 0.85` 精确定位颈缩预警起点 `F396`（`13.20 s`），`F434/F435` 断裂分离，并经 `pipeline.export.streaming.target` 全截点消费通过。
