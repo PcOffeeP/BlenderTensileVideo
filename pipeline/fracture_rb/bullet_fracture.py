@@ -80,39 +80,52 @@ def evaluate_rigid_cfrp_tow_coords(
         theta_y = math.radians(math.copysign(wedge_deg * 0.45, tow.post_splay_y_deg))
 
         if half == flap_half:
+            # Exact isometric 3D rotation about deformed hinge z_root_def (unit vector ux^2 + uy^2 + uz^2 == 1):
+            ux = math.sin(theta_x) * math.cos(theta_y)
+            uy = math.sin(theta_y)
+            uz = math.cos(theta_x) * math.cos(theta_y)
             if half == "upper":
                 z_root = min(half_l - 2.0, tow.z_break_mm + fp.debond_length_mm)
-                arm = np.maximum(0.0, z_root - z0)  # strictly linear in z0!
-                zw = zw - arm * (1.0 - math.cos(theta_x))
+                z_root_def = float(evaluate_elastic_bar_from_strain(fr.eps_uni, np.array([z_root]), free_l, nu)[0][0])
+                arm = np.maximum(0.0, z_root_def - zw)  # arm points along -Z from z_root_def to tip
+                zw = zw + arm * (1.0 - uz)  # shortens axial projection toward z_root_def, preserving exact 3D arm length!
             else:
                 z_root = max(-half_l + 2.0, tow.z_break_mm - fp.debond_length_mm)
-                arm = np.maximum(0.0, z0 - z_root)  # strictly linear in z0!
-                zw = zw + arm * (1.0 - math.cos(theta_x))
-            xw = xw + arm * math.sin(theta_x)
-            yw = yw + arm * math.sin(theta_y)
+                z_root_def = float(evaluate_elastic_bar_from_strain(fr.eps_uni, np.array([z_root]), free_l, nu)[0][0])
+                arm = np.maximum(0.0, zw - z_root_def)  # arm points along +Z from z_root_def to tip
+                zw = zw - arm * (1.0 - uz)  # shortens axial projection toward z_root_def, preserving exact 3D arm length!
+            xw = xw + arm * ux
+            yw = yw + arm * uy
 
         return np.column_stack([xw, yw, zw]), False
 
     # Tow HAS SNAPPED! Instantaneous 1-frame elastic tension release into stationary rigid straight bristles!
-    # Zero sin/cos oscillation, zero curved power-law u**1.85!
+    # Exact isometric 3D rotation (ux^2 + uy^2 + uz^2 == 1) preserves rest bristle fiber length to machine precision!
     theta_x = math.radians(tow.post_splay_x_deg)
     theta_y = math.radians(tow.post_splay_y_deg)
     hinge_span = max(14.0, fp.debond_length_mm)
 
     if half == "lower":
+        ux = math.sin(theta_x) * math.cos(theta_y)
+        uy = math.sin(theta_y)
+        uz = math.cos(theta_x) * math.cos(theta_y)
         z_root = max(-half_l, tow.z_break_mm - hinge_span)
-        arm = np.maximum(0.0, z0 - z_root)  # linear straight bristle from root to jagged tip!
-        xw = x0 + arm * math.sin(theta_x)
-        yw = y0 + arm * math.sin(theta_y)
-        zw = z0 - arm * (1.0 - math.cos(theta_x))
+        arm = np.maximum(0.0, z0 - z_root)
+        xw = x0 + arm * ux
+        yw = y0 + arm * uy
+        zw = z0 - arm * (1.0 - uz)
         return np.column_stack([xw, yw, zw]), False
     else:
+        tx_u, ty_u = theta_x * 0.92, theta_y * 0.92
+        ux = math.sin(tx_u) * math.cos(ty_u)
+        uy = math.sin(ty_u)
+        uz = math.cos(tx_u) * math.cos(ty_u)
         z_root = min(half_l, tow.z_break_mm + hinge_span)
-        arm = np.maximum(0.0, z_root - z0)  # linear straight bristle from upper root to jagged tip!
-        xw = x0 + arm * math.sin(theta_x) * 0.92
-        yw = y0 + arm * math.sin(theta_y) * 0.92
+        arm = np.maximum(0.0, z_root - z0)
+        xw = x0 + arm * ux
+        yw = y0 + arm * uy
         # Upper clamped bristle translates rigidly with the upper crosshead grip!
-        zw = z0 + fr.crosshead_disp_mm + arm * (1.0 - math.cos(theta_x))
+        zw = z0 + fr.crosshead_disp_mm + arm * (1.0 - uz)
         return np.column_stack([xw, yw, zw]), False
 
 

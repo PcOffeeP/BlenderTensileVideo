@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pipeline.blocks.definitions import ComposedSampleSpec
-from pipeline.blocks.validator import validate_sample
+from pipeline.blocks.validator import ValidationError, validate_sample
 from pipeline.trajectories.package import (
     TrajectoryPackage,
     load_trajectory_package,
@@ -37,6 +37,11 @@ def solve_trajectory(
     if backend == "basis_remap":
         assert spec.loading_timeline.basis_trajectory_id is not None
         basis_pkg = load_trajectory_package(out_dir, spec.loading_timeline.basis_trajectory_id)
+        if basis_pkg.populated_spec.track != "1A" or basis_pkg.populated_spec.pool != "train":
+            raise ValidationError(
+                f"Track 2 basis_trajectory_id must reference a Track 1A train trajectory; got {basis_pkg.sample_id!r} "
+                f"(track={basis_pkg.populated_spec.track!r}, pool={basis_pkg.populated_spec.pool!r})"
+            )
         return remap_basis_trajectory(spec, basis_pkg, out_dir, plot_checkup=plot_checkup)
     raise ValueError(f"Unsupported solver_backend: {backend!r}")
 

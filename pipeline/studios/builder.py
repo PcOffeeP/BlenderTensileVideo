@@ -317,58 +317,106 @@ def build_isolated_studio(scene, spec: ComposedSampleSpec) -> StudioRig:
     passive_colliders: list[Any] = []
 
     if spec.pool == "train":
-        # Train Pool: Wide light-slate dual-column UTM + flat 4-bolt clamp plates + cool studio backdrop
+        # Train Pool: Dispatch strictly by machine_asset_id and grip_asset_id
         frame_mat = _make_matte_machine_mat("Train_SlateFrame", (0.14, 0.16, 0.19), metallic=0.28, roughness=0.56)
         grip_mat = _make_matte_machine_mat("Train_BoltedGrip", (0.20, 0.22, 0.25), metallic=0.42, roughness=0.46)
         bolt_mat = _make_matte_machine_mat("Train_BoltDark", (0.05, 0.055, 0.062), metallic=0.55, roughness=0.40)
         bg_rgb = (0.75, 0.78, 0.82) if sc.background_type == "冷灰工业墙" else (0.68, 0.70, 0.73)
         bg_mat = _make_matte_machine_mat("Train_BackdropMat", bg_rgb, metallic=0.0, roughness=0.92)
 
-        for sx, side in ((-1, "L"), (1, "R")):
-            add_box(f"Train_Col_{side}", (0.09, 0.11, 3.8), loc=(sx * 0.72, 0.10, 0.18), mat=frame_mat, bevel=0.008, col=col)
-        add_box("Train_TopBeam", (1.68, 0.26, 0.16), loc=(0.0, 0.10, 1.72), mat=frame_mat, bevel=0.01, col=col)
-        tray = add_box("Train_BasePlaten", (1.68, 0.96, 0.08), loc=(0.0, 0.0, -half_l - embed - 0.30), mat=frame_mat, bevel=0.008, col=col)
+        if ac.machine_asset_id == "train_wide_slate_dual_col":
+            for sx, side in ((-1, "L"), (1, "R")):
+                add_box(f"Train_Col_{side}", (0.09, 0.11, 3.8), loc=(sx * 0.72, 0.10, 0.18), mat=frame_mat, bevel=0.008, col=col)
+            add_box("Train_TopBeam", (1.68, 0.26, 0.16), loc=(0.0, 0.10, 1.72), mat=frame_mat, bevel=0.01, col=col)
+        elif ac.machine_asset_id == "train_single_col_cantilever":
+            add_box("Train_SingleCantileverCol", (0.18, 0.22, 3.8), loc=(-0.54, 0.16, 0.18), mat=frame_mat, bevel=0.01, col=col)
+            add_box("Train_CantileverTopArm", (0.86, 0.26, 0.16), loc=(-0.22, 0.08, 1.70), mat=frame_mat, bevel=0.01, col=col)
+            add_box("Train_CantileverBaseArm", (0.86, 0.26, 0.14), loc=(-0.22, 0.08, -half_l - embed - 0.24), mat=frame_mat, bevel=0.008, col=col)
+        else:
+            raise ValueError(f"Unsupported train machine_asset_id: {ac.machine_asset_id!r}")
+
+        tray = add_box("Train_BasePlaten", (5.60, 3.20, 0.40), loc=(0.0, -0.20, -half_l - embed - 0.46), mat=frame_mat, bevel=0.008, col=col)
         passive_colliders.append(tray)
 
-        def make_grip(name: str, lip_z: float, sign: int):
+        def make_train_grip(name: str, lip_z: float, sign: int):
             root = bpy.data.objects.new(f"{name}_Root", None)
             root.location = Vector((0.0, 0.0, lip_z))
             _link_obj(root, col)
             jaw_h = embed + 0.02
-            for sy, sname in ((-1, "F"), (1, "B")):
-                plate = add_box(
-                    f"{name}_Plate_{sname}",
-                    (max(spec_w * 2.5, 0.32), 0.052, jaw_h),
-                    loc=(0.0, sy * (spec_t * 0.5 + 0.0265), sign * (jaw_h * 0.5)),
-                    mat=grip_mat,
-                    bevel=0.003,
-                    col=col,
-                )
-                plate.parent = root
-                if sign < 0:
-                    passive_colliders.append(plate)
-            for bx in (-0.11, 0.11):
-                for bz_f in (0.30, 0.72):
-                    b = add_cyl(
-                        f"{name}_Bolt_{bx:.2f}_{bz_f:.2f}",
-                        0.018,
-                        0.032,
-                        loc=(bx, -(spec_t * 0.5 + 0.056), sign * (jaw_h * bz_f)),
-                        rot=(math.radians(90.0), 0.0, 0.0),
-                        segs=6,
-                        mat=bolt_mat,
-                        bevel=0.001,
+            if ac.grip_asset_id == "train_flat_bolted_plate":
+                for sy, sname in ((-1, "F"), (1, "B")):
+                    plate = add_box(
+                        f"{name}_Plate_{sname}",
+                        (max(spec_w * 2.5, 0.32), 0.052, jaw_h),
+                        loc=(0.0, sy * (spec_t * 0.5 + 0.0265), sign * (jaw_h * 0.5)),
+                        mat=grip_mat,
+                        bevel=0.003,
                         col=col,
                     )
-                    b.parent = root
-            blk = add_box(f"{name}_Mount", (0.28, 0.20, 0.09), loc=(0.0, 0.0, sign * (jaw_h + 0.045)), mat=frame_mat, bevel=0.005, col=col)
-            blk.parent = root
-            if sign < 0:
-                passive_colliders.append(blk)
+                    plate.parent = root
+                    if sign < 0:
+                        passive_colliders.append(plate)
+                for bx in (-0.11, 0.11):
+                    for bz_f in (0.30, 0.72):
+                        b = add_cyl(
+                            f"{name}_Bolt_{bx:.2f}_{bz_f:.2f}",
+                            0.018,
+                            0.032,
+                            loc=(bx, -(spec_t * 0.5 + 0.056), sign * (jaw_h * bz_f)),
+                            rot=(math.radians(90.0), 0.0, 0.0),
+                            segs=6,
+                            mat=bolt_mat,
+                            bevel=0.001,
+                            col=col,
+                        )
+                        b.parent = root
+                blk = add_box(f"{name}_Mount", (0.28, 0.20, 0.09), loc=(0.0, 0.0, sign * (jaw_h + 0.045)), mat=frame_mat, bevel=0.005, col=col)
+                blk.parent = root
+                if sign < 0:
+                    passive_colliders.append(blk)
+            elif ac.grip_asset_id == "train_clevis_pin_grip":
+                for sy, sname in ((-1, "F"), (1, "B")):
+                    jaw = add_box(
+                        f"{name}_ClevisJaw_{sname}",
+                        (max(spec_w * 2.1, 0.22), 0.040, jaw_h),
+                        loc=(0.0, sy * (spec_t * 0.5 + 0.021), sign * (jaw_h * 0.5)),
+                        mat=grip_mat,
+                        bevel=0.002,
+                        col=col,
+                    )
+                    jaw.parent = root
+                    if sign < 0:
+                        passive_colliders.append(jaw)
+                for sx, sname in ((-1, "L"), (1, "R")):
+                    ear = add_box(
+                        f"{name}_ClevisFork_{sname}",
+                        (0.045, 0.16, 0.15),
+                        loc=(sx * 0.135, 0.0, sign * (jaw_h + 0.06)),
+                        mat=frame_mat,
+                        bevel=0.004,
+                        col=col,
+                    )
+                    ear.parent = root
+                pin = add_cyl(
+                    f"{name}_ClevisPin",
+                    0.028,
+                    0.36,
+                    loc=(0.0, 0.0, sign * (jaw_h + 0.075)),
+                    rot=(0.0, math.radians(90.0), 0.0),
+                    segs=20,
+                    mat=bolt_mat,
+                    bevel=0.002,
+                    col=col,
+                )
+                pin.parent = root
+                if sign < 0:
+                    passive_colliders.append(pin)
+            else:
+                raise ValueError(f"Unsupported train grip_asset_id: {ac.grip_asset_id!r}")
             return root
 
-        lower_grip = make_grip("Train_LowerGrip", -half_l, -1)
-        upper_grip = make_grip("Train_UpperGrip", half_l, +1)
+        lower_grip = make_train_grip("Train_LowerGrip", -half_l, -1)
+        upper_grip = make_train_grip("Train_UpperGrip", half_l, +1)
         upper_rod = add_cyl("Train_UpperRod", 0.040, 1.35, loc=(0.0, 0.0, half_l + embed + 0.72), mat=grip_mat, col=col)
         add_cyl("Train_LowerPost", 0.055, 0.30, loc=(0.0, 0.0, -half_l - embed - 0.15), mat=grip_mat, col=col)
         add_box("Train_Backdrop", (6.2, 0.05, 5.0), loc=(0.0, 1.25, 0.20), mat=bg_mat, bevel=0.0, col=col)

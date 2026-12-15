@@ -255,12 +255,24 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
     l_free_eff = effective_free_length_mm(ms.free_length_mm)
 
     f_start = round(lt.load_start_s * fps)
-    f_frac = round((lt.final_separation_s or (0.7 * lt.duration_s)) * fps)
-    prog_frames = max(1, fp.progression_frames or 1)
+    is_fractured = fp.outcome == "完全断裂" and lt.final_separation_s is not None
+    if is_fractured and lt.final_separation_s is not None:
+        # G4 (final_separation_s) is the exact frame of FINAL complete separation (load == 0, 0 surviving tows)!
+        # Progressive multi-tow tearing starts (prog_frames - 1) frames earlier at f_tear_start.
+        f_sep: int | None = round(lt.final_separation_s * fps)
+        prog_frames = max(1, fp.progression_frames or 1)
+        f_tear_start = f_sep - (prog_frames - 1)
+        if f_tear_start <= f_start + 2:
+            raise ValueError(f"Tearing onset frame {f_tear_start} overlaps load_start frame {f_start}")
+    else:
+        # Intact laminate (outcome == '未呈现破坏'): never invent a rupture frame!
+        f_sep = None
+        prog_frames = 1
+        f_tear_start = total
     eps_max = ms.failure_eng_strain or 0.0118
 
     nx_tows, ny_tows = ms.tow_grid
-    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed)
+    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed, progression_frames=prog_frames)
     tow_areas = np.outer(raw_w, raw_t).ravel()  # sums to 1.0
 
     # Surviving load-bearing area ratio at each progressive rupture frame df = 0 .. prog_frames-1
@@ -287,7 +299,7 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
 
     rows: list[dict[str, Any]] = []
     last_ch = 0.0
-    frac_step_dx = ch_max / max(1, (f_frac - 1) - f_start)
+    frac_step_dx = ch_max / max(1, (f_tear_start - 1) - f_start)
 
     for i in range(total):
         t_sec = round(i / fps, 6)
@@ -310,9 +322,9 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
             )
             continue
 
-        if i < f_frac:
+        if i < f_tear_start:
             # Monotonic displacement-controlled UTM crosshead travel -> solve exact series equilibrium!
-            p = (i - f_start) / max(1, (f_frac - 1) - f_start)
+            p = (i - f_start) / max(1, (f_tear_start - 1) - f_start)
             ch_mm = ch_max * p
 
             eff_ratio = 1.0
@@ -355,7 +367,7 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
                 )
             )
         else:
-            df = i - f_frac
+            df = i - f_tear_start
             if df < prog_frames - 1 and step_surv_fracs[df] > 1e-6:
                 surv_frac = step_surv_fracs[df]
                 eff_ratio = pre_frac_eff_ratio * surv_frac
@@ -386,10 +398,10 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
                     )
                 )
             else:
-                # Complete brittle separation: 0 load, 0 elastic strain, short crosshead coasting
-                sep_offset_s = max(0, i - (f_frac + prog_frames - 1)) / fps
+                # Complete brittle separation at i == f_sep (df == prog_frames - 1): 0 load, 0 surviving area
+                sep_offset_s = max(0, i - f_sep) / fps
                 coast = fp.coasting_disp_mm * _smoothstep(0.0, max(0.01, fp.coasting_duration_s), sep_offset_s)
-                base_sep_ch = last_ch + (prog_frames - 1) * frac_step_dx
+                base_sep_ch = last_ch + prog_frames * frac_step_dx
                 rows.append(
                     dict(
                         frame_idx=i,
@@ -403,7 +415,7 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
                         eng_stress_MPa=0.0,
                         true_strain=0.0,
                         true_stress_MPa=0.0,
-                        curve_regime="fracture" if df == prog_frames - 1 else "unloaded",
+                        curve_regime="fracture" if i == f_sep else "unloaded",
                     )
                 )
 
@@ -414,9 +426,9 @@ def _solve_laminate_progressive_damage(spec: ComposedSampleSpec) -> tuple[list[d
     info = {
         "mechanism": "laminate_delam_progressive_burst",
         "delam_stage_frames": [f for f, _ in stage_frames],
-        "tear_start_frame": f_frac,
-        "full_sep_frame": f_frac + prog_frames - 1,
-        "step_surviving_area_fracs": [round(x, 6) for x in step_surv_fracs],
+        "tear_start_frame": f_tear_start if f_sep is not None else None,
+        "full_sep_frame": f_sep,
+        "step_surviving_area_fracs": [round(x, 6) for x in step_surv_fracs] if f_sep is not None else [1.0],
         "peak_load_kN": round(f_max, 6),
     }
     return rows, info
@@ -577,41 +589,46 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
     tear_start_idx: int | None = None
     full_sep_idx: int | None = None
     seen_peak = False
+    drop_thresh = -0.016 * peak_load
 
     for k in range(1, len(rows)):
         prev, cur = rows[k - 1], rows[k]
-        if cur["load_kN"] > 0.70 * peak_load:
+        if cur["load_kN"] > 0.60 * peak_load:
             seen_peak = True
         dload = cur["load_kN"] - prev["load_kN"]
-        if dload < -1.2 and cur["load_kN"] > 0.55 * peak_load:
-            if not delam_drops or (k - delam_drops[-1]) > 10:
+        if tear_start_idx is None and dload < drop_thresh and cur["load_kN"] > 0.45 * peak_load and cur["min_area_ratio"] >= 0.88:
+            if not delam_drops or (k - delam_drops[-1]) > 8:
                 delam_drops.append(k)
         if seen_peak and tear_start_idx is None:
-            if cur["min_area_ratio"] < 0.85 or (cur["load_kN"] < 0.55 * peak_load and dload < -5.0):
+            if cur["min_area_ratio"] < 0.85 or (cur["load_kN"] < 0.55 * peak_load and dload < -0.08 * peak_load) or cur["load_kN"] <= 1e-5:
                 tear_start_idx = k
         if tear_start_idx is not None and full_sep_idx is None and cur["load_kN"] <= 1e-5:
             full_sep_idx = k
 
-    assert tear_start_idx is not None and full_sep_idx is not None, "Failed to locate CFRP rupture frames from CSV"
-    d1 = delam_drops[0] if len(delam_drops) >= 1 else tear_start_idx
-    d2 = delam_drops[1] if len(delam_drops) >= 2 else tear_start_idx
-    sep_disp = rows[full_sep_idx]["crosshead_disp_mm"]
+    is_intact = spec.failure_post.outcome == "未呈现破坏"
+    if not is_intact and (tear_start_idx is None or full_sep_idx is None):
+        raise ValueError(f"Failed to reconstruct CFRP rupture window from CSV {csv_path}")
+    expected_delam_stages = len(spec.failure_post.delam_stages)
+    if expected_delam_stages > 0 and len(delam_drops) < expected_delam_stages:
+        raise ValueError(
+            f"Spec declares {expected_delam_stages} delam_stages, but CSV numeric reconstruction recovered only {len(delam_drops)} drops ({delam_drops})"
+        )
+    delam_drops = delam_drops[:expected_delam_stages] if expected_delam_stages > 0 else []
+    sep_disp = rows[full_sep_idx]["crosshead_disp_mm"] if full_sep_idx is not None else rows[-1]["crosshead_disp_mm"]
 
     frames: list[ReconstructedCFRPFrame] = []
     for r in rows:
         i = r["frame_idx"]
         eps = r["extensometer_strain"]
         sc_sq = (1.0 - ms.poisson_ratio * eps) ** 2
-        if i < d1:
-            st_lvl, w_frac = 0, 0.0
-        elif i < d2:
-            # Crisp 2-frame pop into straight rigid wedge!
-            st_lvl, w_frac = 1, min(1.0, (i - d1 + 1) / 2.0)
-        else:
-            st_lvl, w_frac = 2, min(1.0, (i - d2 + 1) / 2.0)
+        st_lvl, w_frac = 0, 0.0
+        for s_num, f_drop in enumerate(delam_drops, start=1):
+            if i >= f_drop:
+                st_lvl = s_num
+                w_frac = min(1.0, (i - f_drop + 1) / 2.0)
 
-        sep = i >= full_sep_idx
-        if i < tear_start_idx:
+        sep = (not is_intact) and (full_sep_idx is not None) and (i >= full_sep_idx)
+        if is_intact or tear_start_idx is None or i < tear_start_idx:
             step_reached = -1
             surv = 1.0
             coast = 0.0
@@ -620,7 +637,9 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
             surv = max(0.0, min(1.0, r["min_area_ratio"] / max(1e-6, sc_sq)))
             coast = 0.0
         else:
-            step_reached = full_sep_idx - tear_start_idx
+            assert full_sep_idx is not None
+            # At and after full_sep_idx, all progression_frames steps (0 .. prog_frames - 1) have completed!
+            step_reached = max(full_sep_idx - tear_start_idx, (spec.failure_post.progression_frames or 1) - 1)
             surv = 0.0
             coast = max(0.0, r["crosshead_disp_mm"] - sep_disp)
 

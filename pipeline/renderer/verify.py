@@ -12,7 +12,13 @@ from typing import Any
 
 from pipeline.blocks.definitions import ComposedSampleSpec
 from pipeline.blocks.validator import validate_sample
-from pipeline.trajectories.package import TrajectoryPackage, load_curve_csv_rows
+from pipeline.trajectories.package import (
+    TrajectoryPackage,
+    compute_spec_digest,
+    compute_trajectory_digest,
+    load_curve_csv_rows,
+    sha256_file,
+)
 
 SITE_TO_DOWNSTREAM = {
     "标距内": "标距内",
@@ -60,14 +66,15 @@ def verify_trajectory_physics(pkg: TrajectoryPackage) -> dict[str, Any]:
         if not (0.0 <= r["min_area_ratio"] <= 1.0001):
             raise AssertionError(f"Invalid min_area_ratio {r['min_area_ratio']} at frame {r['frame_idx']}")
 
-    # Post-separation zero-load check
+    # Post-separation zero-load check (G4 final_separation_s IS the exact final separation frame!)
     if spec.failure_post.outcome == "完全断裂" and spec.loading_timeline.final_separation_s is not None:
         fps = spec.studio_camera_imaging.fps
-        prog = spec.failure_post.progression_frames or 1
-        f_full_sep = round(spec.loading_timeline.final_separation_s * fps) + prog - 1
+        f_full_sep = round(spec.loading_timeline.final_separation_s * fps)
+        if f_full_sep > 0 and rows[f_full_sep - 1]["load_kN"] <= 1e-5:
+            raise AssertionError(f"Premature zero load before G4 final_separation_s at F{f_full_sep - 1}")
         for r in rows[f_full_sep:]:
             if r["load_kN"] > 1e-5:
-                raise AssertionError(f"Non-zero load {r['load_kN']} after complete separation at F{r['frame_idx']}")
+                raise AssertionError(f"Non-zero load {r['load_kN']} at/after G4 complete separation F{r['frame_idx']}")
 
     # Unclamped slip check: high crosshead travel, purely elastic small gauge strain
     if spec.apparatus_clamp.clamp_state == "未夹紧":
@@ -129,17 +136,25 @@ def probe_mp4_stream(mp4_path: Path) -> dict[str, Any]:
     }
 
 
-def build_downstream_timeline_entry(spec: ComposedSampleSpec, pts_table: list[float]) -> dict[str, Any]:
-    """Build DEC-009 compatible SourceTimeline dictionary anchored strictly to ffprobe PTS table."""
-    fps = float(spec.studio_camera_imaging.fps)
+def build_downstream_timeline_entry(
+    spec: ComposedSampleSpec,
+    pts_table: list[float],
+    csv_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """
+    Build DEC-009 compatible SourceTimeline dictionary anchored strictly to ffprobe PTS table
+    and solved CSV physical thresholds (local_neck_ratio <= 0.85).
+    Compatible with both `pipeline.export.streaming.target` and downstream `SourceTimeline` / `classify_sample_bin`.
+    """
+    fps = int(spec.studio_camera_imaging.fps)
     lt = spec.loading_timeline
     fp = spec.failure_post
     ms = spec.material_specimen
     ac = spec.apparatus_clamp
 
     is_fractured = fp.outcome == "完全断裂" and lt.final_separation_s is not None
-    prog = fp.progression_frames or 1
-    f_post = (round(lt.final_separation_s * fps) + prog - 1) if is_fractured and lt.final_separation_s is not None else None
+    # G4 (final_separation_s) is the exact complete separation frame
+    f_post = round(lt.final_separation_s * fps) if is_fractured and lt.final_separation_s is not None else None
     f_pre = (f_post - 1) if f_post is not None else None
 
     has_delam = ms.material_family == "复材" and bool(fp.delam_stages)
@@ -147,7 +162,23 @@ def build_downstream_timeline_entry(spec: ComposedSampleSpec, pts_table: list[fl
     has_unclamped = ac.clamp_state == "未夹紧"
     f_unclamped = round((lt.first_event_s or lt.load_start_s) * fps) if has_unclamped else None
     has_explosive = fp.mechanism == "爆炸性断裂"
-    f_neck = round(lt.first_event_s * fps) if (fp.mechanism == "韧性断裂" and lt.first_event_s is not None) else None
+    has_partial_crack = fp.outcome == "局部破坏但仍连接"
+    f_crack = round(lt.first_event_s * fps) if (has_partial_crack and lt.first_event_s is not None) else None
+
+    # Locate first pre-fracture frame meeting DEC-009 local necking threshold (local_neck_ratio <= 0.85)
+    f_neck: int | None = None
+    if fp.mechanism == "韧性断裂" and lt.measured_deformation.strain_distribution == "局部集中":
+        if csv_rows is not None:
+            limit_f = f_post if f_post is not None else len(csv_rows)
+            for r in csv_rows[:limit_f]:
+                if r["load_kN"] > 1e-4 and r["local_neck_ratio"] <= 0.85:
+                    f_neck = int(r["frame_idx"])
+                    break
+        elif lt.first_event_s is not None:
+            f_neck = round(lt.first_event_s * fps)
+
+    fold_label = "virtual_train" if spec.pool == "train" else "virtual_eval"
+    cuts = sorted({0, len(pts_table) // 2, *( [f_pre, f_post] if f_post is not None else [] ), len(pts_table) - 1})
 
     return {
         "source_id": spec.sample_id,
@@ -155,10 +186,11 @@ def build_downstream_timeline_entry(spec: ComposedSampleSpec, pts_table: list[fl
         "pool": spec.pool,
         "archetype": spec.archetype,
         "variant": spec.variant,
+        "fold_assignment": {f"fold_{k}": fold_label for k in range(3)},
         "material_type": MATERIAL_TO_DOWNSTREAM[ms.material_family],
         "fps": fps,
         "total_frames": len(pts_table),
-        "duration_sec": round(len(pts_table) / fps, 6),
+        "duration_sec": round(lt.duration_s, 6),
         "source_state": "发生断裂" if is_fractured else "未断裂",
         "fracture_frame_pre": f_pre,
         "fracture_frame_post": f_post,
@@ -166,36 +198,72 @@ def build_downstream_timeline_entry(spec: ComposedSampleSpec, pts_table: list[fl
         "t_frac_post": pts_table[f_post] if f_post is not None else None,
         "authoritative_mode": (
             "脆性断裂"
-            if fp.mechanism in ("界面脱粘", "爆炸性断裂", "脆性断裂")
-            else (fp.mechanism if fp.mechanism in ("韧性断裂", "半脆半韧断裂") else "无法判断")
+            if (is_fractured and fp.mechanism in ("界面脱粘", "爆炸性断裂", "脆性断裂"))
+            else (fp.mechanism if (is_fractured and fp.mechanism in ("韧性断裂", "半脆半韧断裂")) else "无法判断")
         ),
-        "authoritative_site": SITE_TO_DOWNSTREAM[fp.site_class],
+        "authoritative_site": SITE_TO_DOWNSTREAM[fp.site_class] if is_fractured else "无法判断",
         "is_composite": ms.material_family == "复材",
         "has_delamination": has_delam,
         "t_necking_start": pts_table[f_neck] if f_neck is not None else None,
         "delamination_start_sec": pts_table[f_delam] if f_delam is not None else None,
+        "video_anomaly_spans": [],
+        "fracture_window_unjudgeable": False,
+        "video_anomaly_unknown_spans": [],
+        "source_video_anomaly_unknown": False,
+        "source_video_anomaly_unlocalized": False,
         "has_unclamped": has_unclamped,
         "unclamped_start_sec": pts_table[f_unclamped] if f_unclamped is not None else None,
         "has_explosive_fracture": has_explosive,
         "explosive_start_sec": pts_table[f_post] if (has_explosive and f_post is not None) else None,
+        "has_partial_crack": has_partial_crack,
+        "crack_start_sec": pts_table[f_crack] if f_crack is not None else None,
+        "curve_path": f"curves/{spec.sample_id}.csv",
         "timestamp_source": "ffprobe_best_effort_timestamp_time",
+        "eval_sample_t_ends": [pts_table[i] for i in cuts if 0 <= i < len(pts_table)],
     }
 
 
-def verify_rendered_sample(pkg: TrajectoryPackage, out_dir: Path, *, require_video: bool = True) -> dict[str, Any]:
-    """End-to-end verification of solved physics, Bullet rigid telemetry, and encoded H.264 MP4s."""
-    spec = pkg.populated_spec
+def verify_rendered_sample(
+    pkg: TrajectoryPackage,
+    out_dir: Path,
+    *,
+    require_video: bool = True,
+    render_spec: ComposedSampleSpec | None = None,
+) -> dict[str, Any]:
+    """End-to-end verification of solved physics, provenance hashes, Bullet telemetry, and encoded MP4s."""
+    active_spec = render_spec or pkg.populated_spec
+    validate_sample(active_spec, allow_populated_d2_d6=True)
     phys = verify_trajectory_physics(pkg)
     result: dict[str, Any] = {"physics": phys}
 
+    expected_traj_sha = compute_trajectory_digest(pkg)
+    expected_spec_sha = compute_spec_digest(active_spec)
+
+    report_path = out_dir / "visual_checkups" / active_spec.sample_id / "render_report.json"
+    if not report_path.is_file():
+        raise FileNotFoundError(f"Missing render_report.json for {active_spec.sample_id}: {report_path}")
+    rep = json.loads(report_path.read_text(encoding="utf-8"))
+    if rep.get("trajectory_sha256") != expected_traj_sha:
+        raise AssertionError(
+            f"Stale render artifact for {active_spec.sample_id}: render_report trajectory_sha256 "
+            f"{rep.get('trajectory_sha256')} != current TrajectoryPackage {expected_traj_sha} (re-run 'render')"
+        )
+    if rep.get("render_spec_sha256") != expected_spec_sha:
+        raise AssertionError(
+            f"Stale render spec for {active_spec.sample_id}: render_report render_spec_sha256 "
+            f"{rep.get('render_spec_sha256')} != active spec {expected_spec_sha} (re-run 'render')"
+        )
+
     # Check Bullet & rigid-bristle telemetry whenever free shards or CFRP delamination is active
-    telem_path = out_dir / "telemetry" / f"{spec.sample_id}_bullet_telemetry.json"
-    if spec.failure_post.free_shard_count > 0 or telem_path.is_file():
+    telem_path = out_dir / "telemetry" / f"{active_spec.sample_id}_bullet_telemetry.json"
+    if active_spec.failure_post.free_shard_count > 0 or telem_path.is_file():
         telem = json.loads(telem_path.read_text(encoding="utf-8"))
+        if telem.get("trajectory_sha256") != expected_traj_sha or telem.get("render_spec_sha256") != expected_spec_sha:
+            raise AssertionError(f"Stale Bullet telemetry for {active_spec.sample_id} does not match current trajectory/spec")
         if not telem["energy_conservation_ok"]:
-            raise AssertionError(f"Bullet kinetic energy exceeded U_e ceiling in {spec.sample_id}")
+            raise AssertionError(f"Bullet kinetic energy exceeded U_e ceiling in {active_spec.sample_id}")
         if not telem["all_splinters_settled"]:
-            raise AssertionError(f"Unsettled/floating Bullet splinters at end of {spec.sample_id}: {telem}")
+            raise AssertionError(f"Unsettled/floating Bullet splinters at end of {active_spec.sample_id}: {telem}")
         ba = telem.get("bristle_audit") or {}
         if not ba.get("strictly_straight_bristles", False):
             raise AssertionError(f"Non-straight curved bristles detected: {ba}")
@@ -210,27 +278,35 @@ def verify_rendered_sample(pkg: TrajectoryPackage, out_dir: Path, *, require_vid
         }
 
     if require_video:
-        pure_mp4 = out_dir / "videos" / f"{spec.sample_id}.mp4"
+        pure_mp4 = out_dir / "videos" / f"{active_spec.sample_id}.mp4"
+        if not rep.get("mp4_sha256"):
+            raise AssertionError(f"render_report for {active_spec.sample_id} has no mp4_sha256 (run 'render --video')")
+        actual_mp4_sha = sha256_file(pure_mp4)
+        if actual_mp4_sha != rep.get("mp4_sha256"):
+            raise AssertionError(
+                f"MP4 file hash mismatch for {active_spec.sample_id}: disk {actual_mp4_sha} != render_report {rep.get('mp4_sha256')}"
+            )
         p_info = probe_mp4_stream(pure_mp4)
-        exp_w, exp_h = spec.studio_camera_imaging.resolution
+        exp_w, exp_h = active_spec.studio_camera_imaging.resolution
         if (p_info["width"], p_info["height"]) != (exp_w, exp_h):
             raise AssertionError(f"Pure MP4 resolution {(p_info['width'], p_info['height'])} != {(exp_w, exp_h)}")
-        if p_info["nb_frames"] != spec.total_frames or p_info["codec_name"] != "h264" or p_info["pix_fmt"] != "yuv420p":
+        if p_info["nb_frames"] != active_spec.total_frames or p_info["codec_name"] != "h264" or p_info["pix_fmt"] != "yuv420p":
             raise AssertionError(f"Pure MP4 stream mismatch: {p_info}")
 
-        timeline_entry = build_downstream_timeline_entry(spec, p_info["pts_table"])
+        csv_rows = load_curve_csv_rows(pkg.csv_path)
+        timeline_entry = build_downstream_timeline_entry(active_spec, p_info["pts_table"], csv_rows=csv_rows)
         tl_dir = out_dir / "timelines"
         tl_dir.mkdir(parents=True, exist_ok=True)
-        (tl_dir / f"{spec.sample_id}.timeline.json").write_text(
+        (tl_dir / f"{active_spec.sample_id}.timeline.json").write_text(
             json.dumps(timeline_entry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         result["pure_mp4"] = {k: v for k, v in p_info.items() if k != "pts_table"}
         result["timeline_entry"] = timeline_entry
 
-        sync_mp4 = out_dir / "videos" / f"{spec.sample_id}_sync_verify.mp4"
+        sync_mp4 = out_dir / "videos" / f"{active_spec.sample_id}_sync_verify.mp4"
         if sync_mp4.is_file():
             s_info = probe_mp4_stream(sync_mp4)
-            if s_info["nb_frames"] != spec.total_frames or s_info["width"] != exp_w + 640:
+            if s_info["nb_frames"] != active_spec.total_frames or s_info["width"] != exp_w + 640:
                 raise AssertionError(f"Sync MP4 stream mismatch: {s_info}")
             result["sync_mp4"] = {k: v for k, v in s_info.items() if k != "pts_table"}
 

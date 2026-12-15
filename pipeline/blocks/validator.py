@@ -119,6 +119,10 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
     g0, g1 = ms.gauge_span_mm
     half_free = 0.5 * ms.free_length_mm
     _check(g0 < g1 and g0 >= -half_free + 2.0 and g1 <= half_free - 2.0, "gauge_span_mm must lie inside free_length_mm")
+    _check(
+        abs(ms.imperfection_center_z_mm) <= half_free - 8.0,
+        f"imperfection_center_z_mm {ms.imperfection_center_z_mm} must stay >= 8mm inside free span ±{half_free}",
+    )
     _check(ms.elastic_modulus_MPa > 10.0 and 0.0 <= ms.poisson_ratio < 0.5, "Invalid E or nu")
     _check(ac.embed_length_mm >= 8.0 and ac.machine_stiffness_kN_per_mm > 1.0, "Invalid embed or machine stiffness")
 
@@ -165,12 +169,21 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
             fp.progression_frames is not None and fp.progression_frames >= 1,
             "Complete fracture requires progression_frames >= 1",
         )
+        tear_onset_s = lt.final_separation_s - (fp.progression_frames - 1) / sc.fps
+        _check(tear_onset_s > lt.load_start_s + 0.1, "progression_frames begins before or too close to load_start_s")
         _check(
             lt.final_separation_s + fp.coasting_duration_s <= lt.duration_s - 0.2,
             "Post-fracture coasting exceeds video duration_s",
         )
     elif fp.outcome == "未呈现破坏":
-        _check(lt.final_separation_s is None and fp.progression_frames is None, "Intact specimen cannot have G4/E8")
+        _check(
+            lt.final_separation_s is None and fp.progression_frames is None and fp.free_shard_count == 0,
+            "Intact specimen cannot have G4, E8, or free_shard_count > 0",
+        )
+    else:
+        raise ValidationError(
+            f"Outcome {fp.outcome!r} (partial crack bridge) is scheduled for Milestone 2 3D notch-COD solver and not yet active"
+        )
 
     # 6. High-Stiffness Brittle / CFRP Rigidity & Bullet Energy Budget Redlines (Q3)
     is_high_stiffness_or_brittle = (
@@ -211,7 +224,11 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
         for st in fp.delam_stages:
             _check(st.trigger_s > prev_t, f"Non-monotonic delam_stages trigger_s: {st.trigger_s} <= {prev_t}")
             if lt.final_separation_s is not None:
-                _check(st.trigger_s < lt.final_separation_s - 0.2, "Delam stage must precede final_separation_s")
+                prog_span_s = ((fp.progression_frames or 1) - 1) / sc.fps
+                _check(
+                    st.trigger_s < lt.final_separation_s - prog_span_s - 0.2,
+                    "Delam stage must precede tearing onset window",
+                )
             _check(0.01 <= st.stiffness_drop_frac <= 0.45, f"Invalid stiffness_drop_frac: {st.stiffness_drop_frac}")
             _check(0.5 <= st.wedge_angle_deg <= 12.0, f"Rigid wedge angle out of realistic [0.5, 12] deg: {st.wedge_angle_deg}")
             cum_drop += st.stiffness_drop_frac

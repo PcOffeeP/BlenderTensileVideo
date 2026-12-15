@@ -13,14 +13,15 @@ Stages can be invoked independently:
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from pipeline.blocks.definitions import PARAMETER_64_MAP, ComposedSampleSpec
-from pipeline.blocks.validator import audit_isolation_pool_disjointness, validate_sample
+from pipeline.blocks.definitions import PARAMETER_64_MAP, ComposedSampleSpec, MeasuredDeformation
+from pipeline.blocks.validator import ValidationError, audit_isolation_pool_disjointness, validate_sample
 from pipeline.presets import compose_sample, list_presets, load_composition
 from pipeline.renderer.sync_composer import compose_sync_verification_video
 from pipeline.renderer.verify import verify_rendered_sample, verify_trajectory_physics
@@ -31,22 +32,75 @@ BLENDER_BIN = Path(os.environ.get("BLENDER_BIN", "/Applications/Blender.app/Cont
 RUNNER_SCRIPT = Path(__file__).resolve().parent / "renderer" / "blender_runner.py"
 
 
+def merge_render_spec(requested_spec: ComposedSampleSpec, pkg: TrajectoryPackage) -> ComposedSampleSpec:
+    """
+    Propagate studio/camera/imaging overrides into rendering while rejecting physics or FPS changes
+    that have not been re-solved into `pkg`.
+    """
+    solved = pkg.populated_spec
+    empty_md = MeasuredDeformation()
+    req_lt = replace(requested_spec.loading_timeline, measured_deformation=empty_md)
+    sol_lt = replace(solved.loading_timeline, measured_deformation=empty_md)
+    # Note: for Track 2 remapped packages, delam_stages trigger_s on `solved` were remapped from basis;
+    # compare delam_stages structural fields excluding remapped trigger_s when track == '2'.
+    req_fp = requested_spec.failure_post
+    sol_fp = solved.failure_post
+    if solved.track == "2" and len(req_fp.delam_stages) == len(sol_fp.delam_stages):
+        req_fp = replace(req_fp, delam_stages=sol_fp.delam_stages)
+
+    physics_changed = (
+        requested_spec.sample_id != solved.sample_id
+        or requested_spec.track != solved.track
+        or requested_spec.pool != solved.pool
+        or requested_spec.seed != solved.seed
+        or requested_spec.material_specimen != solved.material_specimen
+        or replace(requested_spec.apparatus_clamp, machine_asset_id=solved.apparatus_clamp.machine_asset_id, grip_asset_id=solved.apparatus_clamp.grip_asset_id, machine_type=solved.apparatus_clamp.machine_type, grip_type=solved.apparatus_clamp.grip_type)
+        != solved.apparatus_clamp
+        or req_lt != sol_lt
+        or req_fp != sol_fp
+        or requested_spec.studio_camera_imaging.fps != solved.studio_camera_imaging.fps
+    )
+    if physics_changed:
+        raise ValidationError(
+            f"Physics, timeline, seed, or FPS changed relative to solved TrajectoryPackage for {solved.sample_id!r}; "
+            "re-run `solve` before `render` or `sync-video`."
+        )
+
+    effective_apparatus = replace(
+        solved.apparatus_clamp,
+        machine_type=requested_spec.apparatus_clamp.machine_type,
+        grip_type=requested_spec.apparatus_clamp.grip_type,
+        machine_asset_id=requested_spec.apparatus_clamp.machine_asset_id,
+        grip_asset_id=requested_spec.apparatus_clamp.grip_asset_id,
+    )
+    effective = replace(
+        solved,
+        title_zh=requested_spec.title_zh,
+        apparatus_clamp=effective_apparatus,
+        studio_camera_imaging=requested_spec.studio_camera_imaging,
+    )
+    validate_sample(effective, allow_populated_d2_d6=True)
+    return effective
+
+
 def render_sample(
     spec: ComposedSampleSpec,
     pkg: TrajectoryPackage,
     out_dir: Path,
     *,
     render_video: bool = False,
-    blender_bin: Path = BLENDER_BIN,
+    blender_bin: Path | None = None,
 ) -> dict[str, Any]:
-    """Launch headless Blender 5.2.1 subprocess driven purely by serialized spec + TrajectoryPackage."""
-    if not blender_bin.is_file():
-        raise RuntimeError(f"Blender binary not found at {blender_bin}")
-    spec_path = out_dir / "specs" / f"{spec.sample_id}.composed.json"
-    pkg.populated_spec.to_json(spec_path)
+    """Launch headless Blender 5.2.1 subprocess driven by merged effective spec + TrajectoryPackage."""
+    resolved_bin = blender_bin or BLENDER_BIN
+    if not resolved_bin.is_file():
+        raise RuntimeError(f"Blender binary not found at {resolved_bin}")
+    effective_spec = merge_render_spec(spec, pkg)
+    spec_path = out_dir / "specs" / f"{effective_spec.sample_id}.composed.json"
+    effective_spec.to_json(spec_path)
 
     cmd = [
-        str(blender_bin),
+        str(resolved_bin),
         "--background",
         "--factory-startup",
         "--python-exit-code",
@@ -65,7 +119,7 @@ def render_sample(
     if proc.returncode != 0:
         raise RuntimeError(f"Blender render failed ({proc.returncode}):\n{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}")
 
-    report_path = out_dir / "visual_checkups" / spec.sample_id / "render_report.json"
+    report_path = out_dir / "visual_checkups" / effective_spec.sample_id / "render_report.json"
     return json.loads(report_path.read_text(encoding="utf-8"))
 
 
@@ -201,24 +255,28 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "render":
         spec = _resolve_spec_from_args(args)
         pkg = load_trajectory_package(args.out_dir, spec.sample_id)
+        effective_spec = merge_render_spec(spec, pkg)
         rep = render_sample(spec, pkg, args.out_dir, render_video=args.video)
-        ver = verify_rendered_sample(pkg, args.out_dir, require_video=args.video)
+        ver = verify_rendered_sample(pkg, args.out_dir, require_video=args.video, render_spec=effective_spec)
         print(json.dumps({"ok": True, "render": rep, "verification": ver}, ensure_ascii=False, indent=2))
         return
 
     if args.command == "sync-video":
         spec = _resolve_spec_from_args(args)
         pkg = load_trajectory_package(args.out_dir, spec.sample_id)
-        pure_mp4 = args.out_dir / "videos" / f"{spec.sample_id}.mp4"
-        sync_mp4 = args.out_dir / "videos" / f"{spec.sample_id}_sync_verify.mp4"
-        strip_jpg = args.out_dir / "videos" / f"{spec.sample_id}_decoded_strip.jpg"
+        effective_spec = merge_render_spec(spec, pkg)
+        # Pre-check provenance hashes BEFORE piping frames so stale MP4s cannot pair with re-solved curves!
+        verify_rendered_sample(pkg, args.out_dir, require_video=True, render_spec=effective_spec)
+        pure_mp4 = args.out_dir / "videos" / f"{effective_spec.sample_id}.mp4"
+        sync_mp4 = args.out_dir / "videos" / f"{effective_spec.sample_id}_sync_verify.mp4"
+        strip_jpg = args.out_dir / "videos" / f"{effective_spec.sample_id}_decoded_strip.jpg"
         comp_rep = compose_sync_verification_video(
-            pkg.populated_spec,
+            effective_spec,
             pure_mp4,
             pkg.csv_path,
             sync_mp4,
             decoded_strip_jpg=strip_jpg,
         )
-        ver = verify_rendered_sample(pkg, args.out_dir, require_video=True)
+        ver = verify_rendered_sample(pkg, args.out_dir, require_video=True, render_spec=effective_spec)
         print(json.dumps({"ok": True, "sync": comp_rep, "verification": ver}, ensure_ascii=False, indent=2))
         return

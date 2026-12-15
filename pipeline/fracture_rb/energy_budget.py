@@ -70,10 +70,17 @@ class RigidBurstPlan:
     splinters: tuple[SplinterPlan, ...]
 
 
-def tow_grid_partitions(nx_tows: int, ny_tows: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def tow_grid_partitions(
+    nx_tows: int,
+    ny_tows: int,
+    seed: int,
+    progression_frames: int = 3,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Deterministic unequal fiber-tow width/thickness fractions (summing to 1.0) and snap thresholds.
-    Outer perimeter tows fail earlier; central core tows carry the final stepped load steps.
+    Deterministic unequal fiber-tow width/thickness fractions (summing to 1.0) and snap step orders
+    in [0 .. progression_frames - 1].
+    Guarantees outer perimeter tows fail first and at least one central core tow survives until the
+    final step `progression_frames - 1` (provided n_total >= progression_frames).
     """
     rng = np.random.default_rng(seed + 505)
     if (nx_tows, ny_tows) == (5, 4):
@@ -86,24 +93,41 @@ def tow_grid_partitions(nx_tows: int, ny_tows: int, seed: int) -> tuple[np.ndarr
         raw_t = t_j / np.sum(t_j)
 
     n_total = nx_tows * ny_tows
+    prog = max(1, min(int(progression_frames), n_total))
     snap_step = np.zeros(n_total, dtype=np.int64)
+    if prog == 1:
+        return raw_w, raw_t, snap_step
+
     cx = 0.5 * (nx_tows - 1)
     cy = 0.5 * (ny_tows - 1)
-    # Rank tows from outer perimeter inward so outer plies snap first and central core snaps last
     dists = []
     for ix in range(nx_tows):
         for iy in range(ny_tows):
             d = abs(ix - cx) / max(1.0, cx) + 0.85 * abs(iy - cy) / max(1.0, cy) + float(rng.uniform(-0.08, 0.08))
             dists.append((d, ix * ny_tows + iy))
     dists.sort(reverse=True)  # outermost first
-    for rank, (_, idx) in enumerate(dists):
-        frac = rank / max(1, n_total)
-        if frac < 0.70:
-            snap_step[idx] = 0
-        elif frac < 0.90:
-            snap_step[idx] = 1
-        else:
-            snap_step[idx] = 2
+
+    if prog == 3 and n_total >= 10:
+        for rank, (_, idx) in enumerate(dists):
+            frac = rank / n_total
+            snap_step[idx] = 0 if frac < 0.70 else (1 if frac < 0.90 else 2)
+    else:
+        # Guarantee every step 0 .. prog-1 snaps >= 1 tow so surviving core load stays positive until step prog-1!
+        # Allocate ~55% of tows to step 0 and distribute remaining tows across steps 1 .. prog-1 (>=1 per step).
+        rem_steps = prog - 1
+        tail_tows = max(rem_steps, round(0.45 * n_total))
+        tail_tows = min(n_total - 1, tail_tows)
+        step0_quota = n_total - tail_tows
+        for rank, (_, idx) in enumerate(dists):
+            if rank < step0_quota:
+                snap_step[idx] = 0
+            else:
+                tail_pos = rank - step0_quota
+                # Map tail_pos in [0 .. tail_tows-1] onto [1 .. prog-1] monotonically covering every step
+                s_val = 1 + min(rem_steps - 1, (tail_pos * rem_steps) // tail_tows)
+                snap_step[idx] = s_val
+        # Ensure the very last innermost tow hits prog - 1
+        snap_step[dists[-1][1]] = prog - 1
     return raw_w, raw_t, snap_step
 
 
@@ -139,19 +163,21 @@ def build_rigid_burst_plan(
     fp = spec.failure_post
     rng = np.random.default_rng(spec.seed + 7919)
 
-    pre_idx = max(0, tear_start_frame - 1)
+    tear_f_eff = tear_start_frame if tear_start_frame is not None else len(csv_rows)
+    sep_f_eff = full_sep_frame if full_sep_frame is not None else (len(csv_rows) - 1)
+    pre_idx = min(len(csv_rows) - 1, max(0, tear_f_eff - 1))
     f_pre_kN = float(csv_rows[pre_idx]["load_kN"])
     cum_drop = sum(st.stiffness_drop_frac for st in fp.delam_stages)
     e_eff_MPa = ms.elastic_modulus_MPa * max(0.25, 1.0 - cum_drop)
     u_e_J = compute_releasable_strain_energy_J(f_pre_kN, ms.free_length_mm, ms.area0_mm2, e_eff_MPa)
     ke_ceiling_J = fp.eta_ke_max * u_e_J
 
+    prog = max(1, fp.progression_frames or 1)
     nx_tows, ny_tows = ms.tow_grid
-    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed)
+    raw_w, raw_t, snap_orders = tow_grid_partitions(nx_tows, ny_tows, spec.seed, progression_frames=prog)
     x_edges = np.concatenate([[0.0], np.cumsum(raw_w)])
     y_edges = np.concatenate([[0.0], np.cumsum(raw_t)])
 
-    prog = max(1, fp.progression_frames or 1)
     z_site = fp.site_coord_mm
     half_free = 0.5 * ms.free_length_mm
     tows: list[BristleStubPlan] = []
@@ -222,7 +248,7 @@ def build_rigid_burst_plan(
             speed = float(rng.uniform(0.45, 0.85))
         else:
             burst_offset = (s_id - early_count) % prog
-            rel_f = min(full_sep_frame, tear_start_frame + burst_offset)
+            rel_f = min(sep_f_eff, tear_f_eff + burst_offset)
             dims = (
                 base_len * float(rng.uniform(0.68, 1.35)),
                 base_w * float(rng.uniform(0.75, 1.32)),
@@ -305,8 +331,8 @@ def build_rigid_burst_plan(
         releasable_strain_energy_J=u_e_J,
         kinetic_budget_ceiling_J=ke_ceiling_J,
         total_splinter_ke_J=total_ke,
-        tear_start_frame=tear_start_frame,
-        full_sep_frame=full_sep_frame,
+        tear_start_frame=tear_f_eff,
+        full_sep_frame=sep_f_eff,
         delam_drop_frames=tuple(delam_drop_frames),
         tows=tuple(tows),
         splinters=tuple(splinters),

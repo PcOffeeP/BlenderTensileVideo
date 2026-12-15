@@ -40,7 +40,13 @@ from pipeline.solvers.contact_laminate import (
     reconstruct_slip_from_csv,
 )
 from pipeline.studios.builder import MM_TO_BU, StudioRig, add_box, build_isolated_studio, clear_blender_scene
-from pipeline.trajectories.package import load_curve_csv_rows, load_trajectory_package
+from pipeline.trajectories.package import (
+    compute_spec_digest,
+    compute_trajectory_digest,
+    load_curve_csv_rows,
+    load_trajectory_package,
+    sha256_file,
+)
 
 
 def _build_bar_mesh_obj(
@@ -182,13 +188,14 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
 
     xs_oct = np.linspace(0.0, 0.5 * w_mm, nx + 1)
     ys_oct = np.linspace(0.0, 0.5 * t_mm, ny + 1)
+    full_z_mode = bool(zs_oct[0] < -1e-6)
 
     def map_3d_u(pts_mm: np.ndarray, u_oct: np.ndarray) -> np.ndarray:
         u_grid = u_oct.reshape(nz + 1, ny + 1, nx + 1, 3)
         x, y, z = pts_mm[:, 0], pts_mm[:, 1], pts_mm[:, 2]
         ax = np.clip(np.abs(x), 0.0, xs_oct[-1])
         ay = np.clip(np.abs(y), 0.0, ys_oct[-1])
-        az = np.clip(np.abs(z), 0.0, zs_oct[-1])
+        az = np.clip(z if full_z_mode else np.abs(z), zs_oct[0], zs_oct[-1])
 
         iz = np.clip(np.searchsorted(zs_oct, az, side="right") - 1, 0, nz - 1)
         wz = (az - zs_oct[iz]) / np.maximum(1e-9, zs_oct[iz + 1] - zs_oct[iz])
@@ -205,19 +212,23 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
         u1 = (1 - wy)[:, None] * u10 + wy[:, None] * u11
         u_interp = (1 - wz)[:, None] * u0 + wz[:, None] * u1
 
-        # Shift symmetric [-L/2, +L/2] FEA solution so lower grip lip z = -half_l stays stationary at -half_l!
-        uz_top = float(u_grid[nz, 0, 0, 2])
         sx = np.where(x >= 0.0, 1.0, -1.0)
         sy = np.where(y >= 0.0, 1.0, -1.0)
-        sz = np.where(z >= 0.0, 1.0, -1.0)
-
         out = pts_mm.copy()
         inside = np.abs(z) <= half_l
         out[inside, 0] = x[inside] + sx[inside] * u_interp[inside, 0]
         out[inside, 1] = y[inside] + sy[inside] * u_interp[inside, 1]
-        out[inside, 2] = z[inside] + sz[inside] * u_interp[inside, 2] + uz_top
-        above = z > half_l
-        out[above, 2] = z[above] + 2.0 * uz_top
+        if full_z_mode:
+            uz_top_full = float(u_grid[nz, 0, 0, 2])
+            out[inside, 2] = z[inside] + u_interp[inside, 2]
+            above = z > half_l
+            out[above, 2] = z[above] + uz_top_full
+        else:
+            uz_top = float(u_grid[nz, 0, 0, 2])
+            sz = np.where(z >= 0.0, 1.0, -1.0)
+            out[inside, 2] = z[inside] + sz[inside] * u_interp[inside, 2] + uz_top
+            above = z > half_l
+            out[above, 2] = z[above] + 2.0 * uz_top
         return out
 
     rows = load_curve_csv_rows(pkg.csv_path)
@@ -249,7 +260,12 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
             low_pts = map_3d_u(low_rest, u_post)
             high_pts = map_3d_u(high_rest, u_post)
             # Upper broken half translates strictly as a rigid body with the coasting upper grip!
-            elastic_recoil_gap = max(0.0, end_disp_mm - 2.0 * float(u_post.reshape(nz + 1, ny + 1, nx + 1, 3)[nz, 0, 0, 2]))
+            top_plastic_el = (
+                float(u_post.reshape(nz + 1, ny + 1, nx + 1, 3)[nz, 0, 0, 2])
+                if full_z_mode
+                else 2.0 * float(u_post.reshape(nz + 1, ny + 1, nx + 1, 3)[nz, 0, 0, 2])
+            )
+            elastic_recoil_gap = max(0.0, end_disp_mm - top_plastic_el)
             high_pts[:, 2] += coast_mm + elastic_recoil_gap
             _apply_coords_mm(low_obj, low_pts)
             _apply_coords_mm(high_obj, high_pts)
@@ -415,8 +431,20 @@ def _setup_cfrp_rigid_bullet_actor(scene, spec: ComposedSampleSpec, pkg, rig: St
 
     telemetry_dir = out_dir / "telemetry"
     telemetry_dir.mkdir(parents=True, exist_ok=True)
+    traj_digest = compute_trajectory_digest(pkg)
+    spec_digest = compute_spec_digest(spec)
     (telemetry_dir / f"{spec.sample_id}_bullet_telemetry.json").write_text(
-        json.dumps({**bullet_telemetry, "bristle_audit": bristle_audit}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(
+            {
+                **bullet_telemetry,
+                "bristle_audit": bristle_audit,
+                "trajectory_sha256": traj_digest,
+                "render_spec_sha256": spec_digest,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
 
@@ -455,9 +483,12 @@ def _setup_cfrp_rigid_bullet_actor(scene, spec: ComposedSampleSpec, pkg, rig: St
 
         pose_baked_splinters(splinter_objs, baked_matrices, burst_plan, i)
 
-    d2_f = cfrp_data["delam_drop_frames"][-1] if cfrp_data["delam_drop_frames"] else 364
+    d2_f = cfrp_data["delam_drop_frames"][-1] if cfrp_data["delam_drop_frames"] else round(0.6 * spec.total_frames)
     sep_f = cfrp_data["full_sep_frame"]
-    checkup_indices = [0, min(sep_f - 4, d2_f + 12), sep_f, min(spec.total_frames - 1, sep_f + 28)]
+    if sep_f is None:
+        checkup_indices = [0, round(0.35 * spec.total_frames), round(0.70 * spec.total_frames), spec.total_frames - 1]
+    else:
+        checkup_indices = [0, min(sep_f - 4, d2_f + 12), sep_f, min(spec.total_frames - 1, sep_f + 28)]
     return set_frame, checkup_indices, {"bullet_telemetry": bullet_telemetry, "bristle_audit": bristle_audit}
 
 
@@ -548,6 +579,9 @@ def run_blender_render(spec_json: Path, out_dir: Path, *, render_video: bool = F
     rig.camera.data.lens = orig_lens
 
     mp4_path = None
+    mp4_sha256 = None
+    traj_digest = compute_trajectory_digest(pkg)
+    spec_digest = compute_spec_digest(spec)
     rendered_unique_frames = len(saved_checkups)
 
     # 2. Optional full MP4 sequence rendering
@@ -603,6 +637,7 @@ def run_blender_render(spec_json: Path, out_dir: Path, *, render_video: bool = F
         _encode_png_sequence_to_mp4(tmp_frames, mp4_out, fps, spec.studio_camera_imaging.crf_and_noise[0])
         shutil.rmtree(tmp_frames, ignore_errors=True)
         mp4_path = str(mp4_out)
+        mp4_sha256 = sha256_file(mp4_out)
         rendered_unique_frames = unique_count
 
     report = {
@@ -611,6 +646,9 @@ def run_blender_render(spec_json: Path, out_dir: Path, *, render_video: bool = F
         "rendered_unique_frames": rendered_unique_frames,
         "checkup_pngs": saved_checkups,
         "mp4_path": mp4_path,
+        "mp4_sha256": mp4_sha256,
+        "trajectory_sha256": traj_digest,
+        "render_spec_sha256": spec_digest,
         **extra_report,
     }
     (vis_dir / "render_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -9,15 +9,16 @@ can import this module cleanly without matplotlib installed.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
-import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from pipeline.blocks.definitions import ComposedSampleSpec, MeasuredDeformation
+from pipeline.blocks.definitions import ComposedSampleSpec, DelamStage, MeasuredDeformation
+from pipeline.blocks.validator import ValidationError
 
 CSV_COLUMNS: tuple[str, ...] = (
     "frame_idx",
@@ -46,6 +47,28 @@ class TrajectoryPackage:
     meta_path: Path
     checkup_png_path: Path | None
     summary: dict[str, Any]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compute_trajectory_digest(pkg: TrajectoryPackage) -> str:
+    h = hashlib.sha256()
+    h.update(b"csv:")
+    h.update(sha256_file(pkg.csv_path).encode("ascii"))
+    h.update(b"|npz:")
+    h.update(sha256_file(pkg.npz_path).encode("ascii"))
+    return h.hexdigest()
+
+
+def compute_spec_digest(spec: ComposedSampleSpec) -> str:
+    canonical = json.dumps(spec.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def write_curve_csv(csv_path: Path, rows: list[dict[str, Any]]) -> None:
@@ -90,6 +113,35 @@ def load_trajectory_package(out_dir: Path, sample_id: str) -> TrajectoryPackage:
     )
 
 
+def _validate_basis_remap_compatibility(spec: ComposedSampleSpec, basis_pkg: TrajectoryPackage) -> None:
+    """Enforce permanent no-train Track 1B quarantine & physical configuration compatibility."""
+    b_spec = basis_pkg.populated_spec
+    if spec.track != "2" or spec.pool != "train":
+        raise ValidationError(f"remap_basis_trajectory is restricted to Track 2 train samples, got track={spec.track!r}")
+    if b_spec.track != "1A" or b_spec.pool != "train" or basis_pkg.provenance.startswith("remapped_from:"):
+        raise ValidationError(
+            f"Track 2 basis_trajectory_id must come from a Track 1A ('train') primary solved basis; "
+            f"rejected {basis_pkg.sample_id!r} (track={b_spec.track!r}, pool={b_spec.pool!r}, provenance={basis_pkg.provenance!r})"
+        )
+    if spec.material_specimen != b_spec.material_specimen:
+        raise ValidationError("Track 2 material_specimen must match Track 1A basis material_specimen")
+    ac, bac = spec.apparatus_clamp, b_spec.apparatus_clamp
+    if (
+        ac.clamp_state != bac.clamp_state
+        or abs(ac.embed_length_mm - bac.embed_length_mm) > 1e-6
+        or abs(ac.machine_stiffness_kN_per_mm - bac.machine_stiffness_kN_per_mm) > 1e-6
+    ):
+        raise ValidationError("Track 2 clamping physics (clamp_state, embed_length_mm, machine_stiffness) must match basis")
+    fp, bfp = spec.failure_post, b_spec.failure_post
+    if (
+        fp.outcome != bfp.outcome
+        or fp.mechanism != bfp.mechanism
+        or fp.progression_frames != bfp.progression_frames
+        or len(fp.delam_stages) != len(bfp.delam_stages)
+    ):
+        raise ValidationError("Track 2 failure outcome/mechanism/progression_frames/delam_stages count must match basis")
+
+
 def remap_basis_trajectory(
     spec: ComposedSampleSpec,
     basis_pkg: TrajectoryPackage,
@@ -99,34 +151,70 @@ def remap_basis_trajectory(
 ) -> TrajectoryPackage:
     """
     Remap a banked Track 1A FEA/physics TrajectoryPackage onto Track 2's timeline & fps
-    without re-running heavy 3D FEA. Preserves physical equilibrium at every resampled phase.
+    without re-running heavy 3D FEA. Preserves discrete multi-frame rupture steps, crisp delamination
+    drops, and resamples all per-frame .npz arrays to target frame count.
     """
+    _validate_basis_remap_compatibility(spec, basis_pkg)
+
     basis_rows = load_curve_csv_rows(basis_pkg.csv_path)
     basis_npz = dict(np.load(basis_pkg.npz_path, allow_pickle=False))
-    b_lt = basis_pkg.populated_spec.loading_timeline
-    b_fps = basis_pkg.populated_spec.studio_camera_imaging.fps
+    b_spec = basis_pkg.populated_spec
+    b_lt = b_spec.loading_timeline
+    b_fps = b_spec.studio_camera_imaging.fps
     b_total = len(basis_rows)
     b_start = round(b_lt.load_start_s * b_fps)
-    b_sep = round(b_lt.final_separation_s * b_fps) if b_lt.final_separation_s is not None else (b_total - 1)
+    is_fractured = spec.failure_post.outcome == "完全断裂" and spec.loading_timeline.final_separation_s is not None
+    prog = max(1, spec.failure_post.progression_frames or 1) if is_fractured else 1
+
+    b_sep = round((b_lt.final_separation_s or b_lt.duration_s) * b_fps) if is_fractured else (b_total - 1)
+    b_tear_start = b_sep - (prog - 1) if is_fractured else (b_total - 1)
 
     t_lt = spec.loading_timeline
     t_fps = spec.studio_camera_imaging.fps
     t_total = spec.total_frames
     t_start = round(t_lt.load_start_s * t_fps)
-    t_sep = round(t_lt.final_separation_s * t_fps) if t_lt.final_separation_s is not None else (t_total - 1)
+    t_sep = round((t_lt.final_separation_s or t_lt.duration_s) * t_fps) if is_fractured else (t_total - 1)
+    t_tear_start = t_sep - (prog - 1) if is_fractured else (t_total - 1)
 
-    def map_index(i: int) -> float:
-        if i <= t_start:
-            return float(b_start) * (i / max(1, t_start))
-        if t_lt.final_separation_s is not None and i >= t_sep:
-            post_frac = min(1.0, (i - t_sep) / max(1, (t_total - 1) - t_sep))
-            return float(b_sep) + post_frac * max(0, (b_total - 1) - b_sep)
-        p = (i - t_start) / max(1, (t_sep - 1) - t_start)
-        return float(b_start) + p * max(1, (b_sep - 1) - b_start)
+    # Proportionally scale delamination stage triggers onto Track 2's pre-tear loading span
+    b_load_span = max(1, (b_tear_start - 1) - b_start)
+    t_load_span = max(1, (t_tear_start - 1) - t_start)
+    b_delam_knots: list[int] = []
+    t_delam_knots: list[int] = []
+    remapped_delam_stages: list[DelamStage] = []
+    for b_st, t_st in zip(b_spec.failure_post.delam_stages, spec.failure_post.delam_stages):
+        bf = round(b_st.trigger_s * b_fps)
+        rel = (bf - b_start) / b_load_span
+        tf = t_start + max(4, min(t_load_span - 6, round(rel * t_load_span)))
+        b_delam_knots.append(bf)
+        t_delam_knots.append(tf)
+        remapped_delam_stages.append(replace(t_st, trigger_s=round(tf / t_fps, 6)))
+
+    # Build piecewise knot anchors preserving 1-to-1 discrete steps across delamination drops & progressive tearing
+    t_knots = [0, t_start]
+    b_knots = [0.0, float(b_start)]
+    for tf, bf in zip(t_delam_knots, b_delam_knots):
+        if tf - 1 > t_knots[-1] and tf + 3 < t_tear_start - 1:
+            t_knots.extend([tf - 1, tf, tf + 1, tf + 2, tf + 3])
+            b_knots.extend([float(bf - 1), float(bf), float(bf + 1), float(bf + 2), float(bf + 3)])
+    if is_fractured:
+        t_knots.append(t_tear_start - 1)
+        b_knots.append(float(b_tear_start - 1))
+        for k in range(prog):
+            t_knots.append(t_tear_start + k)
+            b_knots.append(float(b_tear_start + k))
+        if t_total - 1 > t_sep:
+            t_knots.append(t_total - 1)
+            b_knots.append(float(b_total - 1))
+    else:
+        t_knots.append(t_total - 1)
+        b_knots.append(float(b_total - 1))
+
+    t_knots_arr = np.array(t_knots, dtype=np.float64)
+    b_knots_arr = np.array(b_knots, dtype=np.float64)
+    mapped_s = np.interp(np.arange(t_total, dtype=np.float64), t_knots_arr, b_knots_arr)
 
     src_idx = np.arange(b_total, dtype=np.float64)
-    mapped_s = np.array([map_index(i) for i in range(t_total)], dtype=np.float64)
-
     numeric_cols = [c for c in CSV_COLUMNS if c not in ("frame_idx", "time_sec", "curve_regime")]
     src_arrays = {c: np.array([r[c] for r in basis_rows], dtype=np.float64) for c in numeric_cols}
 
@@ -140,7 +228,9 @@ def remap_basis_trajectory(
             "curve_regime": basis_rows[nearest]["curve_regime"],
         }
         for c in numeric_cols:
-            if t_lt.final_separation_s is not None and i >= t_sep and c in ("load_kN", "eng_stress_MPa", "true_stress_MPa", "nominal_load_norm"):
+            if is_fractured and i >= t_sep and c in ("load_kN", "eng_stress_MPa", "true_stress_MPa", "nominal_load_norm"):
+                row[c] = 0.0
+            elif is_fractured and i >= t_sep and b_spec.material_specimen.material_family == "复材" and c in ("min_area_ratio", "local_neck_ratio", "gauge_elong_mm", "extensometer_strain", "true_strain"):
                 row[c] = 0.0
             else:
                 val = float(np.interp(ms, src_idx, src_arrays[c]))
@@ -150,34 +240,51 @@ def remap_basis_trajectory(
     csv_path = out_dir / "curves" / f"{spec.sample_id}.csv"
     write_curve_csv(csv_path, new_rows)
 
-    remapped_npz = dict(basis_npz)
-    if "frame_fea_s" in basis_npz:
-        b_fea_s = basis_npz["frame_fea_s"]
-        new_fea_s = np.empty(t_total, dtype=np.float64)
-        for i in range(t_total):
-            if t_lt.final_separation_s is not None and i >= t_sep:
-                new_fea_s[i] = -1.0
-            else:
-                valid_mask = b_fea_s >= 0.0
-                valid_x = src_idx[valid_mask]
-                valid_y = b_fea_s[valid_mask]
-                new_fea_s[i] = float(np.interp(min(float(valid_x[-1]), mapped_s[i]), valid_x, valid_y))
-        remapped_npz["frame_fea_s"] = new_fea_s
-    if "frame_coast_mm" in basis_npz:
-        remapped_npz["frame_coast_mm"] = np.interp(mapped_s, src_idx, basis_npz["frame_coast_mm"])
+    remapped_npz: dict[str, Any] = {}
+    for key, arr in basis_npz.items():
+        if key == "frame_fea_s":
+            b_fea_s = arr
+            new_fea_s = np.empty(t_total, dtype=np.float64)
+            valid_mask = b_fea_s >= 0.0
+            valid_x = src_idx[valid_mask]
+            valid_y = b_fea_s[valid_mask]
+            for i in range(t_total):
+                if is_fractured and i >= t_sep:
+                    new_fea_s[i] = -1.0
+                else:
+                    new_fea_s[i] = float(np.interp(min(float(valid_x[-1]), mapped_s[i]), valid_x, valid_y))
+            remapped_npz[key] = new_fea_s
+        elif key in src_arrays and arr.ndim == 1 and len(arr) == b_total:
+            # Keep contact_laminate per-frame NPZ channels strictly synchronized with remapped CSV!
+            remapped_npz[key] = np.array([r[key] for r in new_rows], dtype=np.float64)
+        elif arr.ndim == 1 and len(arr) == b_total and np.issubdtype(arr.dtype, np.floating):
+            remapped_npz[key] = np.interp(mapped_s, src_idx, arr)
+        else:
+            remapped_npz[key] = arr
 
     npz_path = out_dir / "trajectories" / f"{spec.sample_id}_field.npz"
     npz_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(npz_path, **remapped_npz)
 
-    basis_md: MeasuredDeformation = basis_pkg.populated_spec.loading_timeline.measured_deformation
-    populated_spec = spec.with_measured_deformation(replace(basis_md))
+    basis_md: MeasuredDeformation = b_spec.loading_timeline.measured_deformation
+    spec_with_stages = (
+        replace(spec, failure_post=replace(spec.failure_post, delam_stages=tuple(remapped_delam_stages)))
+        if remapped_delam_stages
+        else spec
+    )
+    populated_spec = spec_with_stages.with_measured_deformation(replace(basis_md))
     summary = {
         **basis_pkg.summary,
         "remapped_from": basis_pkg.sample_id,
         "total_frames": t_total,
         "duration_s": t_lt.duration_s,
     }
+    if is_fractured and "full_sep_frame" in summary:
+        summary["tear_start_frame"] = t_tear_start
+        summary["full_sep_frame"] = t_sep
+    if t_delam_knots:
+        summary["delam_stage_frames"] = t_delam_knots
+
     meta_path = out_dir / "curves" / f"{spec.sample_id}_meta.json"
     meta_payload = {
         "sample_id": spec.sample_id,
@@ -187,7 +294,6 @@ def remap_basis_trajectory(
     }
     meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    png_path = None
     pkg = TrajectoryPackage(
         sample_id=spec.sample_id,
         provenance=meta_payload["provenance"],

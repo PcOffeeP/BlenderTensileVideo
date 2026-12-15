@@ -1,38 +1,15 @@
 """
 Composable Virtual Tensile Video Pipeline (`pipeline`).
 
-Provides 5 orthogonal parameter blocks covering all 10 categories / 64 parameters (A1-J8),
-atomic JSON preset packs, dual physics solver backends (CalculiX 3D FEA & Contact/Laminate Damage)
-emitting standardized TrajectoryPackages, Blender 5.2.1 Bullet Rigid Body fracture dynamics,
-and Train (1A + Track 2) vs Val (1B) isolated studio builders.
+Uses PEP 562 lazy attribute loading so stdlib-only submodules (such as legacy
+`python3 -S -m pipeline.gates.anti_leakage`) can import `pipeline` without requiring NumPy at package init.
 """
 
-from .blocks import (
-    PARAMETER_64_MAP,
-    ApparatusClampBlock,
-    ComposedSampleSpec,
-    DelamStage,
-    FailurePostBlock,
-    LoadingTimelineBlock,
-    MaterialSpecimenBlock,
-    MeasuredDeformation,
-    StudioCameraImagingBlock,
-    ValidationError,
-    audit_isolation_pool_disjointness,
-    validate_sample,
-)
-from .cli import render_sample, run_static_audit
-from .presets import compose_sample, list_presets, load_block_preset, load_composition
-from .renderer import (
-    build_downstream_timeline_entry,
-    compose_sync_verification_video,
-    verify_rendered_sample,
-    verify_trajectory_physics,
-)
-from .solvers import solve_trajectory
-from .trajectories import TrajectoryPackage, load_trajectory_package, remap_basis_trajectory
+from __future__ import annotations
 
-__all__ = [
+from typing import Any
+
+_BLOCK_EXPORTS = {
     "PARAMETER_64_MAP",
     "ApparatusClampBlock",
     "ComposedSampleSpec",
@@ -42,21 +19,49 @@ __all__ = [
     "MaterialSpecimenBlock",
     "MeasuredDeformation",
     "StudioCameraImagingBlock",
-    "TrajectoryPackage",
     "ValidationError",
     "audit_isolation_pool_disjointness",
-    "build_downstream_timeline_entry",
-    "compose_sample",
-    "compose_sync_verification_video",
-    "list_presets",
-    "load_block_preset",
-    "load_composition",
+    "validate_sample",
+}
+_PRESET_EXPORTS = {"compose_sample", "list_presets", "load_block_preset", "load_composition"}
+_CLI_EXPORTS = {"merge_render_spec", "render_sample", "run_static_audit"}
+_SOLVER_EXPORTS = {"solve_trajectory"}
+_TRAJ_EXPORTS = {
+    "TrajectoryPackage",
+    "compute_spec_digest",
+    "compute_trajectory_digest",
     "load_trajectory_package",
     "remap_basis_trajectory",
-    "render_sample",
-    "run_static_audit",
-    "solve_trajectory",
-    "validate_sample",
+}
+_RENDER_EXPORTS = {
+    "build_downstream_timeline_entry",
+    "compose_sync_verification_video",
     "verify_rendered_sample",
     "verify_trajectory_physics",
-]
+}
+
+__all__ = sorted(
+    _BLOCK_EXPORTS | _PRESET_EXPORTS | _CLI_EXPORTS | _SOLVER_EXPORTS | _TRAJ_EXPORTS | _RENDER_EXPORTS
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _BLOCK_EXPORTS:
+        from . import blocks
+        return getattr(blocks, name)
+    if name in _PRESET_EXPORTS:
+        from . import presets
+        return getattr(presets, name)
+    if name in _CLI_EXPORTS:
+        from . import cli
+        return getattr(cli, name)
+    if name in _SOLVER_EXPORTS:
+        from . import solvers
+        return getattr(solvers, name)
+    if name in _TRAJ_EXPORTS:
+        from . import trajectories
+        return getattr(trajectories, name)
+    if name in _RENDER_EXPORTS:
+        from . import renderer
+        return getattr(renderer, name)
+    raise AttributeError(f"module 'pipeline' has no attribute {name!r}")

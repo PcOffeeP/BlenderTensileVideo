@@ -116,14 +116,17 @@ pipeline/
    from pipeline import compose_sample, solve_trajectory, render_sample
 
    spec = compose_sample(
-       sample_id="custom_cfrp_fast_burst",
+       sample_id="t1b_custom_cfrp_fast_burst",
+       title_zh="自定义碳纤刚性崩断样本",
        track="1B",
+       archetype="A07",
+       seed=900000123,
        material_specimen="t700_cfrp_laminate_20tow",
        apparatus_clamp="val_portal_hydraulic_clamped",
-       loading_timeline="t1b_cfrp_delam_20s",
+       loading_timeline="t1b_cfrp_delam_burst_20s",
        failure_post="cfrp_rigid_wedge_bullet_burst",
        studio_camera_imaging="val_eevee_optical_lab_front",
-       overrides={"material_specimen": {"failure_strain": 0.0125}},
+       overrides={"material_specimen": {"failure_eng_strain": 0.0125}},
    )
    pkg = solve_trajectory(spec, Path("_work/modular-pipeline"))
    render_sample(spec, pkg, Path("_work/modular-pipeline"), render_video=True)
