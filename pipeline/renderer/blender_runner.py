@@ -30,6 +30,7 @@ if str(REPO_ROOT) not in sys.path:
 from pipeline.blocks.definitions import ComposedSampleSpec
 from pipeline.fracture_rb.bullet_fracture import (
     build_and_bake_bullet_splinters,
+    compute_clamped_cfrp_upper_jaw_disp_mm,
     evaluate_rigid_cfrp_tow_coords,
     pose_baked_splinters,
 )
@@ -277,9 +278,6 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
 
     def set_frame(i: int) -> None:
         s_val = float(frame_fea_s[i])
-        ch_bu = rows[i]["crosshead_disp_mm"] * MM_TO_BU
-        rig.upper_grip.location.z = half_l * MM_TO_BU + ch_bu
-        rig.upper_rod.location.z = rod_base_z + ch_bu
 
         if s_val >= 0.0:
             intact_obj.hide_render = False
@@ -288,6 +286,10 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
             j = min(len(step_u) - 2, max(0, int(s_val)))
             w = s_val - j
             u_cur = (1.0 - w) * step_u[j] + w * step_u[j + 1]
+            uz_top_cur = float(u_cur.reshape(nz + 1, ny + 1, nx + 1, 3)[nz, 0, 0, 2])
+            jaw_disp_mm = uz_top_cur if full_z_mode else 2.0 * uz_top_cur
+            rig.upper_grip.location.z = (half_l + jaw_disp_mm) * MM_TO_BU
+            rig.upper_rod.location.z = rod_base_z + jaw_disp_mm * MM_TO_BU
             def_pts = map_3d_u(intact_rest, u_cur)
             _apply_coords_mm(intact_obj, def_pts)
             g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_cur)
@@ -308,6 +310,9 @@ def _setup_calculix_ductile_actor(spec: ComposedSampleSpec, pkg, rig: StudioRig)
             )
             elastic_recoil_gap = max(0.0, end_disp_mm - top_plastic_el)
             recoil_shift = coast_mm + elastic_recoil_gap
+            jaw_disp_mm = top_plastic_el + recoil_shift
+            rig.upper_grip.location.z = (half_l + jaw_disp_mm) * MM_TO_BU
+            rig.upper_rod.location.z = rod_base_z + jaw_disp_mm * MM_TO_BU
             high_pts[:, 2] += recoil_shift
             _apply_coords_mm(low_obj, low_pts)
             _apply_coords_mm(high_obj, high_pts)
@@ -501,9 +506,9 @@ def _setup_cfrp_rigid_bullet_actor(scene, spec: ComposedSampleSpec, pkg, rig: St
 
     def set_frame(i: int) -> None:
         fr = frames[i]
-        ch_bu = fr.crosshead_disp_mm * MM_TO_BU
-        rig.upper_grip.location.z = half_l * MM_TO_BU + ch_bu
-        rig.upper_rod.location.z = rod_base_z + ch_bu
+        jaw_bu = compute_clamped_cfrp_upper_jaw_disp_mm(fr, ms.free_length_mm, ms.poisson_ratio) * MM_TO_BU
+        rig.upper_grip.location.z = half_l * MM_TO_BU + jaw_bu
+        rig.upper_rod.location.z = rod_base_z + jaw_bu
 
         for tow, obj_full, rest_full, obj_low, rest_low, obj_high, rest_high, ticks in tow_actors:
             has_snapped = fr.rupture_step_reached >= tow.snap_step_order

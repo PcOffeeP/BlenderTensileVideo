@@ -614,7 +614,7 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
         base_load = prev["load_kN"]
         if base_load <= 0.10 * peak_load or prev["extensometer_strain"] <= 1e-4 or cur["extensometer_strain"] <= 1e-4:
             continue
-        if delam_drops and (k - delam_drops[-1]) <= 5:
+        if delam_drops and (k - delam_drops[-1]) <= 2:
             continue
 
         dload_cur = cur["load_kN"] - base_load
@@ -623,20 +623,23 @@ def reconstruct_cfrp_from_csv(csv_path: Path, spec: ComposedSampleSpec) -> dict[
         min_win_load = min(rows[m]["load_kN"] for m in range(k, win_end))
         rel_cum_load_drop = (base_load - min_win_load) / max(1e-6, base_load)
 
+        k_prev2 = prev2["load_kN"] / max(1e-9, prev2["extensometer_strain"])
         k_prev = base_load / prev["extensometer_strain"]
         k_cur = cur["load_kN"] / cur["extensometer_strain"]
         nxt = rows[min(pre_tear_end - 1, k + 1)]
         k_next = nxt["load_kN"] / max(1e-9, nxt["extensometer_strain"])
+        sec_prev = (k_prev - k_prev2) / max(1e-9, k_prev2)
         sec_drop_1 = (k_cur - k_prev) / max(1e-9, k_prev)
         sec_drop_2 = (k_next - k_prev) / max(1e-9, k_prev)
 
         is_local_load_drop = dload_cur < 0.0 and dload_prev >= -1e-6 and rel_cum_load_drop >= 0.004
-        is_early_stiffness_step = (
-            sec_drop_1 <= -0.0035
+        is_stiffness_step = (
+            sec_prev > -0.001
+            and sec_drop_1 <= -0.0035
             and sec_drop_2 <= -0.0075
-            and (dload_cur - dload_prev) < -0.002 * base_load
+            and (dload_cur - dload_prev) < -1e-5 * base_load
         )
-        if is_local_load_drop or is_early_stiffness_step:
+        if is_local_load_drop or is_stiffness_step:
             delam_drops.append(k)
 
     is_intact = spec.failure_post.outcome == "未呈现破坏"

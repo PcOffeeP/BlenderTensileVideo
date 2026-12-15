@@ -66,7 +66,18 @@ def verify_trajectory_physics(pkg: TrajectoryPackage) -> dict[str, Any]:
         if not (0.0 <= r["min_area_ratio"] <= 1.0001):
             raise AssertionError(f"Invalid min_area_ratio {r['min_area_ratio']} at frame {r['frame_idx']}")
 
-    # Post-separation zero-load check (G4 final_separation_s IS the exact final separation frame!)
+    # Verify CalculiX FEA fracture threshold was genuinely attained on complete-fracture specimens
+    if (
+        spec.failure_post.outcome == "完全断裂"
+        and spec.material_specimen.failure_true_strain is not None
+        and "cutoff_true_strain" in pkg.summary
+    ):
+        attained = float(pkg.summary["cutoff_true_strain"])
+        target_et = float(spec.material_specimen.failure_true_strain)
+        if abs(attained - target_et) > 1e-3:
+            raise AssertionError(
+                f"Solved FEA cutoff_true_strain {attained:.6f} != configured failure_true_strain {target_et:.6f}"
+            )
     if spec.failure_post.outcome == "完全断裂" and spec.loading_timeline.final_separation_s is not None:
         fps = spec.studio_camera_imaging.fps
         f_full_sep = round(spec.loading_timeline.final_separation_s * fps)

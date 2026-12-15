@@ -424,6 +424,7 @@ def solve_calculix_3d(
         _, _, am, _, _ = measure_field_metrics(u_arr)
         return math.log(a_init_mid / am)
 
+    bracketed_cutoff = False
     valid_steps: list[dict[str, Any]] = []
     for k, st in enumerate(raw_steps):
         et = (
@@ -433,6 +434,9 @@ def solve_calculix_3d(
         )
         if et <= cutoff_et:
             valid_steps.append(st)
+            if abs(et - cutoff_et) <= 1e-6:
+                bracketed_cutoff = True
+                break
         else:
             prev = raw_steps[k - 1]
             lo_a, hi_a = 0.0, 1.0
@@ -459,7 +463,15 @@ def solve_calculix_3d(
                     a_ref_mm2=a_ref_cut,
                 )
             )
+            bracketed_cutoff = True
             break
+
+    if fp.outcome == "完全断裂" and not bracketed_cutoff:
+        max_et = et_of_u(raw_steps[-1]["u"]) if len(raw_steps) > 1 else 0.0
+        raise ValueError(
+            f"CalculiX 3D FEA steps reached max true strain {max_et:.6f}, below configured "
+            f"failure_true_strain={cutoff_et:.6f} for complete-fracture specimen {spec.sample_id!r}"
+        )
 
     uts_idx = max(range(len(valid_steps)), key=lambda idx: valid_steps[idx]["load_kN"])
     uts_disp = float(valid_steps[uts_idx]["crosshead_mm"])

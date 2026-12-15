@@ -36,6 +36,8 @@ CSV_COLUMNS: tuple[str, ...] = (
     "curve_regime",
 )
 
+TEMPORAL_1D_NPZ_KEYS: frozenset[str] = frozenset((*CSV_COLUMNS, "frame_fea_s", "frame_coast_mm"))
+
 
 @dataclass(frozen=True)
 class TrajectoryPackage:
@@ -295,9 +297,10 @@ def remap_basis_trajectory(
         elif key in src_arrays and arr.ndim == 1 and len(arr) == b_total:
             # Keep contact_laminate per-frame NPZ channels strictly synchronized with remapped CSV!
             remapped_npz[key] = np.array([r[key] for r in new_rows], dtype=np.float64)
-        elif arr.ndim == 1 and len(arr) == b_total and np.issubdtype(arr.dtype, np.floating):
+        elif key in TEMPORAL_1D_NPZ_KEYS and arr.ndim == 1 and len(arr) == b_total and np.issubdtype(arr.dtype, np.floating):
             remapped_npz[key] = np.interp(mapped_s, src_idx, arr)
         else:
+            # Spatial mesh arrays (e.g. zs, rest_xyz, step_u, u_post_plastic) stay untouched even if len(zs) == b_total!
             remapped_npz[key] = arr
 
     npz_path = out_dir / "trajectories" / f"{spec.sample_id}_field.npz"

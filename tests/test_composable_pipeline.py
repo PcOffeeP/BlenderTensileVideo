@@ -37,7 +37,10 @@ from pipeline import (
 )
 from pipeline.cli import BLENDER_BIN, main as cli_main
 from pipeline.export.streaming import reserved_truth, sample_indices, target as streaming_target
-from pipeline.fracture_rb.bullet_fracture import evaluate_rigid_cfrp_tow_coords
+from pipeline.fracture_rb.bullet_fracture import (
+    compute_clamped_cfrp_upper_jaw_disp_mm,
+    evaluate_rigid_cfrp_tow_coords,
+)
 from pipeline.fracture_rb.energy_budget import (
     build_rigid_burst_plan,
     compute_releasable_strain_energy_J,
@@ -957,6 +960,151 @@ def test_round2_asymmetric_gauge_remnant_attachment_and_so3_finite_width_ply_rig
             assert float(np.dot(axial_vec, thick_vec)) == pytest.approx(0.0, abs=1e-10)
             checked_tows += 1
     assert checked_tows >= 8
+
+
+def test_cloud_codex_tier_open_jaw_compliance_fea_cutoff_spatial_zs_and_deferred_guards(tmp_path: Path):
+    base_cfrp = load_composition("t1b_anom_cfrp_delam")
+
+    # 1. Close-spacing 2-stage delamination (0.15s = 4.5 frames apart) recovers both drops; <3 frames rejected
+    st0, st1 = base_cfrp.failure_post.delam_stages
+    close_ok = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_close_delam_ok",
+        failure_post=replace(base_cfrp.failure_post, delam_stages=(st0, replace(st1, trigger_s=st0.trigger_s + 0.15))),
+    )
+    validate_sample(close_ok)
+    close_pkg = solve_trajectory(close_ok, tmp_path, plot_checkup=False)
+    close_rec = reconstruct_cfrp_from_csv(close_pkg.csv_path, close_ok)
+    assert close_rec["delam_drop_frames"] == [319, 323]
+
+    too_close = replace(
+        base_cfrp,
+        failure_post=replace(base_cfrp.failure_post, delam_stages=(st0, replace(st1, trigger_s=st0.trigger_s + 0.03))),
+    )
+    with pytest.raises(ValidationError, match=">= 3 frames"):
+        validate_sample(too_close)
+
+    # 2. Tier-1 delaminated flaps remain 100% open (no 50% re-close glitch) on the first frame of Stage 2 (F364)
+    cfrp_pkg = solve_trajectory(base_cfrp, tmp_path, plot_checkup=False)
+    cfrp_rec = reconstruct_cfrp_from_csv(cfrp_pkg.csv_path, base_cfrp)
+    cfrp_plan = build_rigid_burst_plan(
+        base_cfrp,
+        load_curve_csv_rows(cfrp_pkg.csv_path),
+        delam_drop_frames=cfrp_rec["delam_drop_frames"],
+        tear_start_frame=cfrp_rec["tear_start_frame"],
+        full_sep_frame=cfrp_rec["full_sep_frame"],
+    )
+    tier1_tow = next(t for t in cfrp_plan.tows if t.delam_tier == 1)
+    flap_half = "upper" if tier1_tow.delam_root_sign > 0 else "lower"
+    probe_tip = np.array([[0.0, 0.0, tier1_tow.z_break_mm]], dtype=np.float64)
+    pt_363, _ = evaluate_rigid_cfrp_tow_coords(base_cfrp, tier1_tow, probe_tip, flap_half, cfrp_rec["frames"][363])
+    pt_364, _ = evaluate_rigid_cfrp_tow_coords(base_cfrp, tier1_tow, probe_tip, flap_half, cfrp_rec["frames"][364])
+    assert abs(float(pt_364[0, 0]) - float(pt_363[0, 0])) < 0.05  # stays fully open instead of halving lateral offset
+
+    # 3. Clamped CFRP jaw displacement excludes machine compliance (zero relative slip even at K_m = 1.1 kN/mm)
+    soft_frame_cfrp = replace(
+        base_cfrp,
+        sample_id="t1b_cfrp_soft_km",
+        apparatus_clamp=replace(base_cfrp.apparatus_clamp, machine_stiffness_kN_per_mm=1.1),
+    )
+    soft_pkg = solve_trajectory(soft_frame_cfrp, tmp_path, plot_checkup=False)
+    soft_rec = reconstruct_cfrp_from_csv(soft_pkg.csv_path, soft_frame_cfrp)
+    fr_pre_tear = soft_rec["frames"][408]
+    assert fr_pre_tear.crosshead_disp_mm > 30.0  # large load-frame compliance
+    jaw_disp = compute_clamped_cfrp_upper_jaw_disp_mm(
+        fr_pre_tear, soft_frame_cfrp.material_specimen.free_length_mm, soft_frame_cfrp.material_specimen.poisson_ratio
+    )
+    half_l = 0.5 * soft_frame_cfrp.material_specimen.free_length_mm
+    core_tow = next(t for t in cfrp_plan.tows if t.delam_tier == 0)
+    upper_tab_pt, _ = evaluate_rigid_cfrp_tow_coords(
+        soft_frame_cfrp, core_tow, np.array([[0.0, 0.0, half_l + 10.0]]), "lower", fr_pre_tear
+    )
+    # Relative slip between upper embedded coupon tab and clamped jaw must be identically 0.0 mm!
+    assert (float(upper_tab_pt[0, 2]) - (half_l + 10.0)) == pytest.approx(jaw_disp, abs=1e-9)
+
+    # 4. Spatial `zs` array with len(zs) == b_total (600) is NOT time-warped to 1350 during Track 2 remapping
+    from pipeline.trajectories.package import TrajectoryPackage, write_curve_csv
+
+    b_spec = load_composition("t1a_metal_ductile_fea").with_measured_deformation(
+        MeasuredDeformation(0.25, "局部集中", 0.44, 10.0, 0.0)
+    )
+    b_csv = tmp_path / "curves" / "t1a_metal_ductile_fea.csv"
+    b_npz = tmp_path / "trajectories" / "t1a_metal_ductile_fea_field.npz"
+    b_meta = tmp_path / "curves" / "t1a_metal_ductile_fea_meta.json"
+    b_rows = [
+        {
+            "frame_idx": i,
+            "time_sec": round(i / 30.0, 6),
+            "crosshead_disp_mm": min(25.0, 0.05 * i),
+            "gauge_elong_mm": min(12.0, 0.025 * i),
+            "extensometer_strain": min(0.24, 0.0005 * i),
+            "min_area_ratio": 0.80,
+            "local_neck_ratio": 0.80,
+            "load_kN": 14.0 if (18 <= i < 435) else 0.0,
+            "eng_stress_MPa": (14000.0 / 37.5) if (18 <= i < 435) else 0.0,
+            "true_strain": 0.22,
+            "true_stress_MPa": 460.0 if (18 <= i < 435) else 0.0,
+            "nominal_load_norm": 1.0 if (18 <= i < 435) else 0.0,
+            "curve_regime": "necking" if i < 435 else "unloaded",
+        }
+        for i in range(600)
+    ]
+    write_curve_csv(b_csv, b_rows)
+    b_npz.parent.mkdir(parents=True, exist_ok=True)
+    spatial_zs_600 = np.linspace(0.0, 55.0, 600, dtype=np.float64)  # exact same length 600 as b_total!
+    np.savez_compressed(
+        b_npz,
+        solver_kind=np.array("calculix_3d"),
+        zs=spatial_zs_600,
+        frame_fea_s=np.array([float(i) if i < 435 else -1.0 for i in range(600)], dtype=np.float64),
+        frame_coast_mm=np.zeros(600, dtype=np.float64),
+    )
+    b_meta.write_text(
+        json.dumps(
+            {"sample_id": "t1a_metal_ductile_fea", "provenance": "calculix_3d_fea_direct", "populated_spec": b_spec.to_dict(), "summary": {}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    fake_basis_pkg = TrajectoryPackage("t1a_metal_ductile_fea", "calculix_3d_fea_direct", b_spec, b_csv, b_npz, b_meta, None, {})
+    t2_metal = load_composition("vtrain_track2_metal_ductile_45s")
+    remapped_pkg = remap_basis_trajectory(t2_metal, fake_basis_pkg, tmp_path, plot_checkup=False)
+    rem_npz = dict(np.load(remapped_pkg.npz_path, allow_pickle=False))
+    assert len(rem_npz["frame_fea_s"]) == 1350
+    assert len(rem_npz["zs"]) == 600 and np.allclose(rem_npz["zs"], spatial_zs_600)
+
+    # 5. Deferred Milestone 2 motion_mode, load_axis, occlusion, defocus, and unreachable FEA failure_true_strain fail closed
+    with pytest.raises(ValidationError, match="motion_mode"):
+        load_composition("t1a_metal_ductile_fea", overrides={"apparatus_clamp": {"motion_mode": "双向对拉"}})
+    with pytest.raises(ValidationError, match="occlusion"):
+        load_composition("t1a_metal_ductile_fea", overrides={"studio_camera_imaging": {"occlusion": "关键断口遮挡"}})
+    with pytest.raises(ValidationError, match="defocus_radius_px"):
+        load_composition("t1a_metal_ductile_fea", overrides={"studio_camera_imaging": {"defocus_radius_px": 12.0}})
+
+    # Unreachable failure_true_strain=2.40 against cached synthetic .frd (max true strain ~0.95) must raise ValueError
+    import hashlib
+
+    high_et_spec = replace(
+        load_composition("t1a_metal_ductile_fea", overrides={"material_specimen": {"failure_true_strain": 2.40}}),
+        sample_id="t1a_metal_unreachable_et",
+    )
+    mesh_h = build_c3d8i_octant_mesh(high_et_spec)
+    inp_h = build_calculix_inp_text(high_et_spec, mesh_h)
+    fea_d = tmp_path / "fea"
+    fea_d.mkdir(parents=True, exist_ok=True)
+    (fea_d / f"{high_et_spec.sample_id}.inp.sha256").write_text(hashlib.sha256(inp_h.encode("utf-8")).hexdigest() + "\n")
+    n_n = len(mesh_h["rest_xyz"])
+    frd_l = ["    1C", "  100CL  101 1.00000E+00        2                     1", " -4  DISP        4    1"]
+    for nid_1b in range(1, n_n + 1):
+        x, y, z = mesh_h["rest_xyz"][nid_1b - 1]
+        frd_l.append(f" -1{nid_1b:10d}{-0.10 * x:12.5E}{-0.10 * y:12.5E}{2.0 * z / 55.0:12.5E}")
+    frd_l.append(" -3")
+    (fea_d / f"{high_et_spec.sample_id}.frd").write_text("\n".join(frd_l) + "\n")
+    (fea_d / f"{high_et_spec.sample_id}.dat").write_text(
+        " total force (fx,fy,fz) for set TOP and time  1.000000E+00\n  0.0E+00  0.0E+00  3.200000E+03\n"
+    )
+    with pytest.raises(ValueError, match="below configured failure_true_strain"):
+        solve_calculix_3d(high_et_spec, tmp_path, force_rerun=False, plot_checkup=False)
 
 
 @pytest.mark.blender

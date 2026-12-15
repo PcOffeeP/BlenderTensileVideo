@@ -66,6 +66,26 @@ def _apply_rigid_hinge_so3(
     return out
 
 
+def compute_clamped_cfrp_upper_jaw_disp_mm(
+    fr: ReconstructedCFRPFrame,
+    free_length_mm: float,
+    poisson_ratio: float,
+) -> float:
+    """
+    Specimen-end displacement at the clamped upper jaw (excluding machine-frame compliance F / K_m
+    while intact tows still carry load, so clamped coupons experience zero artificial jaw slip).
+    """
+    if fr.fully_separated:
+        return fr.crosshead_disp_mm
+    half_l = 0.5 * free_length_mm
+    z_top_def = float(
+        evaluate_elastic_bar_from_strain(
+            fr.eps_uni, np.array([half_l], dtype=np.float64), free_length_mm, poisson_ratio
+        )[0][0]
+    )
+    return z_top_def - half_l
+
+
 def evaluate_rigid_cfrp_tow_coords(
     spec: ComposedSampleSpec,
     tow: BristleStubPlan,
@@ -116,7 +136,8 @@ def evaluate_rigid_cfrp_tow_coords(
 
         flap_half = "upper" if tow.delam_root_sign > 0 else "lower"
         stage_idx = min(len(fp.delam_stages) - 1, tow.delam_tier - 1)
-        wedge_deg = fp.delam_stages[stage_idx].wedge_angle_deg * fr.wedge_open_frac
+        tier_open_frac = 1.0 if fr.active_delam_stage > tow.delam_tier else fr.wedge_open_frac
+        wedge_deg = fp.delam_stages[stage_idx].wedge_angle_deg * tier_open_frac
         theta_x = math.radians(math.copysign(wedge_deg, tow.post_splay_x_deg))
         theta_y = math.radians(math.copysign(wedge_deg * 0.45, tow.post_splay_y_deg))
 
@@ -169,8 +190,9 @@ def evaluate_rigid_cfrp_tow_coords(
     else:
         tx_u, ty_u = theta_x * 0.92, theta_y * 0.92
         z_root = min(half_l, tow.z_break_mm + hinge_span)
-        shifted_rest = np.column_stack([x0, y0, z0 + fr.crosshead_disp_mm])
-        pivot = np.array([xc_tow, yc_tow, z_root + fr.crosshead_disp_mm], dtype=np.float64)
+        jaw_disp_mm = compute_clamped_cfrp_upper_jaw_disp_mm(fr, free_l, nu)
+        shifted_rest = np.column_stack([x0, y0, z0 + jaw_disp_mm])
+        pivot = np.array([xc_tow, yc_tow, z_root + jaw_disp_mm], dtype=np.float64)
         return (
             _apply_rigid_hinge_so3(
                 shifted_rest,

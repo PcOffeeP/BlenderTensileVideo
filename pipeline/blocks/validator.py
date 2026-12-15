@@ -153,6 +153,10 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
             "Unclamped mode requires positive static_friction_limit_kN",
         )
         _check(fp.outcome == "未呈现破坏", "Unclamped slip specimen must have outcome='未呈现破坏'")
+    _check(
+        ac.load_axis == "竖直" and ac.motion_mode == "下定上动",
+        f"Milestone 1 composable solver/studio supports load_axis='竖直' and motion_mode='下定上动'; got ({ac.load_axis!r}, {ac.motion_mode!r})",
+    )
 
     # 5. Timeline & Coasting Bounds (Block 3 + Block 4)
     _check(lt.duration_s >= 5.0 and 0.1 <= lt.load_start_s < 0.6 * lt.duration_s, "Invalid duration_s / load_start_s")
@@ -227,8 +231,15 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
         _check(ms.material_family == "复材" and fp.delam_opening_style == "rigid_straight_wedge", "Delam stages require CFRP rigid_straight_wedge")
         prev_t = lt.load_start_s
         cum_drop = 0.0
-        for st in fp.delam_stages:
-            _check(st.trigger_s > prev_t, f"Non-monotonic delam_stages trigger_s: {st.trigger_s} <= {prev_t}")
+        min_stage_gap_s = 3.0 / sc.fps
+        for idx_st, st in enumerate(fp.delam_stages):
+            if idx_st == 0:
+                _check(st.trigger_s > prev_t, f"Non-monotonic delam_stages trigger_s: {st.trigger_s} <= {prev_t}")
+            else:
+                _check(
+                    st.trigger_s >= prev_t + min_stage_gap_s - 1e-9,
+                    f"Delam stage {idx_st} trigger_s ({st.trigger_s}) must follow previous stage ({prev_t}) by >= 3 frames ({min_stage_gap_s:.4f}s)",
+                )
             if lt.final_separation_s is not None:
                 prog_span_s = ((fp.progression_frames or 1) - 1) / sc.fps
                 _check(
@@ -247,3 +258,7 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
     _check(w * h <= 865_000, f"Pixel area {w * h} exceeds downstream ceiling 865,000 px ({sc.resolution})")
     _check(sc.motion_blur_shutter == 0.0 or fp.mechanism == "爆炸性断裂", "Motion blur must stay 0.0 except optional explosive shards")
     _check(math.isfinite(sc.defocus_radius_px) and sc.defocus_radius_px >= 0.0, "Invalid defocus_radius_px")
+    _check(
+        sc.occlusion == "无" and sc.defocus_radius_px == 0.0,
+        f"Milestone 1 composable renderer requires occlusion='无' and defocus_radius_px=0.0 until Milestone 2 compositor anomalies; got occlusion={sc.occlusion!r}, defocus_radius_px={sc.defocus_radius_px}",
+    )
