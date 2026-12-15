@@ -1232,6 +1232,68 @@ def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarant
     fit_rec = reconstruct_cfrp_from_csv(fit_pkg.csv_path, fit_pkg.populated_spec)
     assert fit_rec["delam_drop_frames"] == [31, 34]
 
+    # Exact integer-frame cutoff at 25fps (9.0s - 2/25 - 0.2 = 8.72s == F218) steps back to F217 and reconstructs [175, 218]
+    b_25 = compose_sample(
+        sample_id="t1a_cfrp_106_134",
+        title_zh="1A Late Second Stage Basis",
+        track="1A",
+        archetype="A07",
+        seed=700000077,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline="t1b_cfrp_delam_burst_20s",
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="train_eevee_industrial_slate",
+        overrides={
+            "studio_camera_imaging": {"surface_finish": "单向/编织碳纤"},
+            "failure_post": {
+                "delam_stages": [
+                    {**st0.__dict__, "trigger_s": 10.6},
+                    {**st1.__dict__, "trigger_s": 13.4},
+                ]
+            },
+        },
+    )
+    solve_trajectory(b_25, tmp_path, plot_checkup=False)
+
+    t2_25fps_9s = compose_sample(
+        sample_id="vtrain_cfrp_25fps_9s_int_cutoff",
+        title_zh="Track 2 25fps Integer Cutoff",
+        track="2",
+        archetype="A07",
+        seed=200000091,
+        material_specimen="t700_cfrp_laminate_20tow",
+        apparatus_clamp="train_dual_col_bolted_clamped",
+        loading_timeline={
+            "preset_id": "t2_25fps",
+            "displacement_profile": "近似匀速",
+            "duration_s": 12.0,
+            "load_start_s": 0.6,
+            "first_event_s": 6.4,
+            "final_separation_s": 9.0,
+            "post_observe_s": 3.0,
+            "solver_backend": "basis_remap",
+            "measured_deformation": {},
+            "basis_trajectory_id": "t1a_cfrp_106_134",
+        },
+        failure_post="cfrp_rigid_wedge_bullet_burst",
+        studio_camera_imaging="track2_workbench_fast",
+        overrides={
+            "studio_camera_imaging": {"fps": 25},
+            "failure_post": {
+                "delam_stages": [
+                    {**st0.__dict__, "trigger_s": 6.4},
+                    {**st1.__dict__, "trigger_s": 8.6},
+                ]
+            },
+        },
+    )
+    pkg_25 = solve_trajectory(t2_25fps_9s, tmp_path, plot_checkup=False)
+    verify_trajectory_physics(pkg_25)
+    assert [round(st.trigger_s * 25) for st in pkg_25.populated_spec.failure_post.delam_stages] == [174, 217]
+    rec_25 = reconstruct_cfrp_from_csv(pkg_25.csv_path, pkg_25.populated_spec)
+    assert rec_25["delam_drop_frames"] == [175, 218]
+
     # Shifting load_start_s to 1.01s pushes min_first_f to F31 (31 + 3 = 34 > 33) -> fails BEFORE writing any files!
     t2_too_tight = replace(
         t2_exact_fit_24fps,

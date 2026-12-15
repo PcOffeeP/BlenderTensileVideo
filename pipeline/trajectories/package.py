@@ -208,12 +208,17 @@ def remap_basis_trajectory(
     if n_stages > 0:
         t_window_s = (t_lt.final_separation_s if t_lt.final_separation_s is not None else t_lt.duration_s) - t_lt.load_start_s
         min_first_s = t_lt.load_start_s + max(0.25, 0.055 * t_window_s)
-        min_first_f = max(t_start + 4, int(np.ceil(min_first_s * t_fps)))
-        max_last_f = (
-            min(t_tear_start - 4, int(np.ceil((t_lt.final_separation_s - ((prog - 1) / t_fps) - 0.2) * t_fps)) - 1)
-            if (is_fractured and t_lt.final_separation_s is not None)
-            else (t_total - 6)
-        )
+        min_first_f = max(t_start + 4, int(np.floor(min_first_s * t_fps)))
+        while round(min_first_f / t_fps, 6) < min_first_s - 1e-9:
+            min_first_f += 1
+        if is_fractured and t_lt.final_separation_s is not None:
+            strict_cutoff_s = t_lt.final_separation_s - ((prog - 1) / t_fps) - 0.2
+            cand_last = min(t_tear_start - 4, int(np.ceil(strict_cutoff_s * t_fps)))
+            while cand_last >= min_first_f - 1 and not (round(cand_last / t_fps, 6) < strict_cutoff_s - 1e-9):
+                cand_last -= 1
+            max_last_f = cand_last
+        else:
+            max_last_f = t_total - 6
         if min_first_f + 3 * (n_stages - 1) > max_last_f:
             raise ValidationError(
                 f"Track 2 loading span ({t_load_span} frames) is too short to fit {n_stages} delamination stages "
