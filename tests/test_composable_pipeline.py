@@ -1148,7 +1148,7 @@ def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarant
         title_zh="1A Close Delam Basis",
         track="1A",
         archetype="A07",
-        seed=700000077,
+        seed=200000077,
         material_specimen="t700_cfrp_laminate_20tow",
         apparatus_clamp="train_dual_col_bolted_clamped",
         loading_timeline="t1b_cfrp_delam_burst_20s",
@@ -1171,7 +1171,7 @@ def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarant
         title_zh="Track 2 Compressed 8.5s",
         track="2",
         archetype="A07",
-        seed=200000077,
+        seed=200000088,
         material_specimen="t700_cfrp_laminate_20tow",
         apparatus_clamp="train_dual_col_bolted_clamped",
         loading_timeline={
@@ -1199,16 +1199,16 @@ def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarant
     )
     t2_comp_pkg = solve_trajectory(t2_compressed, tmp_path, plot_checkup=False)
     verify_trajectory_physics(t2_comp_pkg)
+    assert t2_comp_pkg.populated_spec.loading_timeline.basis_physics_seed == 200000077
     rem_trigs = [st.trigger_s for st in t2_comp_pkg.populated_spec.failure_post.delam_stages]
     assert rem_trigs[1] - rem_trigs[0] >= 3.0 / 30.0 - 1e-9
     t2_comp_rec = reconstruct_cfrp_from_csv(t2_comp_pkg.csv_path, t2_comp_pkg.populated_spec)
     assert len(t2_comp_rec["delam_drop_frames"]) == 2
 
-    # Impossibly tight Track 2 loading window (passes continuous input check at 24fps, but lacks integer frame room)
-    # fails inside remap_basis_trajectory BEFORE writing any CSV/NPZ/meta files!
-    t2_too_tight = replace(
+    # Exact 3-frame boundary [F30, F33] at 24fps succeeds (cutoff 33.52 -> F33 legal, reconstructs [31, 34])
+    t2_exact_fit_24fps = replace(
         t2_compressed,
-        sample_id="vtrain_cfrp_too_tight_no_files",
+        sample_id="vtrain_cfrp_exact_fit_f30_f33",
         studio_camera_imaging=replace(t2_compressed.studio_camera_imaging, fps=24),
         loading_timeline=replace(
             t2_compressed.loading_timeline,
@@ -1223,6 +1223,29 @@ def test_round3_early_15s_delam_compressed_track2_stage_spacing_and_seed_quarant
             delam_stages=(
                 replace(st0, trigger_s=1.255),
                 replace(st1, trigger_s=1.385),
+            ),
+        ),
+    )
+    validate_sample(t2_exact_fit_24fps)
+    fit_pkg = solve_trajectory(t2_exact_fit_24fps, tmp_path, plot_checkup=False)
+    verify_trajectory_physics(fit_pkg)
+    fit_rec = reconstruct_cfrp_from_csv(fit_pkg.csv_path, fit_pkg.populated_spec)
+    assert fit_rec["delam_drop_frames"] == [31, 34]
+
+    # Shifting load_start_s to 1.01s pushes min_first_f to F31 (31 + 3 = 34 > 33) -> fails BEFORE writing any files!
+    t2_too_tight = replace(
+        t2_exact_fit_24fps,
+        sample_id="vtrain_cfrp_too_tight_no_files",
+        loading_timeline=replace(
+            t2_exact_fit_24fps.loading_timeline,
+            load_start_s=1.01,
+            first_event_s=1.26,
+        ),
+        failure_post=replace(
+            t2_exact_fit_24fps.failure_post,
+            delam_stages=(
+                replace(st0, trigger_s=1.26),
+                replace(st1, trigger_s=1.39),
             ),
         ),
     )

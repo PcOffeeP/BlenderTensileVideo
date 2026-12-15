@@ -210,7 +210,7 @@ def remap_basis_trajectory(
         min_first_s = t_lt.load_start_s + max(0.25, 0.055 * t_window_s)
         min_first_f = max(t_start + 4, int(np.ceil(min_first_s * t_fps)))
         max_last_f = (
-            min(t_tear_start - 4, int(np.floor((t_lt.final_separation_s - ((prog - 1) / t_fps) - 0.2) * t_fps)) - 1)
+            min(t_tear_start - 4, int(np.ceil((t_lt.final_separation_s - ((prog - 1) / t_fps) - 0.2) * t_fps)) - 1)
             if (is_fractured and t_lt.final_separation_s is not None)
             else (t_total - 6)
         )

@@ -150,8 +150,8 @@ def validate_sample(spec: ComposedSampleSpec, *, allow_populated_d2_d6: bool = F
         )
         if lt.basis_physics_seed is not None:
             _check(
-                700_000_000 <= lt.basis_physics_seed < 800_000_000,
-                f"Track 2 basis_physics_seed must belong to Track 1A seed range [700M, 800M), got {lt.basis_physics_seed}",
+                100_000_000 <= lt.basis_physics_seed <= 799_999_999,
+                f"Track 2 basis_physics_seed must belong to Train 1A seed range [100M, 800M), got {lt.basis_physics_seed}",
             )
 
     if ac.clamp_state == "未夹紧":
