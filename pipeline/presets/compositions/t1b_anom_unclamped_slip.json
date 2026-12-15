@@ -1,0 +1,20 @@
+{
+  "sample_id": "t1b_anom_unclamped_slip",
+  "title_zh": "Track 1B 异常验证 · 未夹紧库仑粘滑打滑 (曲线数值反演)",
+  "track": "1B",
+  "archetype": "A11",
+  "variant": "pos",
+  "seed": 900000001,
+  "blocks": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "val_portal_hydraulic_unclamped",
+    "loading_timeline": "t1b_unclamped_slip_20s",
+    "failure_post": "intact_slip_pullout",
+    "studio_camera_imaging": "val_eevee_optical_lab_front"
+  },
+  "overrides": {
+    "studio_camera_imaging": {
+      "markers": "双标距线+哑光夹口咬痕带"
+    }
+  }
+}

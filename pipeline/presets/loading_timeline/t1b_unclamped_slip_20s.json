@@ -1,0 +1,12 @@
+{
+  "preset_id": "t1b_unclamped_slip_20s",
+  "displacement_profile": "近似匀速",
+  "duration_s": 20.0,
+  "load_start_s": 0.6,
+  "first_event_s": 2.6,
+  "final_separation_s": null,
+  "post_observe_s": null,
+  "solver_backend": "contact_laminate",
+  "measured_deformation": {},
+  "basis_trajectory_id": null
+}

@@ -1,0 +1,16 @@
+{
+  "preset_id": "train_dual_col_bolted_clamped",
+  "machine_type": "双柱工业机架",
+  "grip_type": "平板螺栓压夹",
+  "embed_length_mm": 24.0,
+  "load_axis": "竖直",
+  "motion_mode": "下定上动",
+  "clamp_state": "正常",
+  "machine_asset_id": "train_wide_slate_dual_col",
+  "grip_asset_id": "train_flat_bolted_plate",
+  "machine_stiffness_kN_per_mm": 120.0,
+  "static_friction_limit_kN": null,
+  "kinetic_friction_ratio": 0.36,
+  "crosshead_slip_speed_mm_s": 0.0,
+  "serration_slide_frames": 16
+}

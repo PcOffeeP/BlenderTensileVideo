@@ -1,0 +1,224 @@
+"""
+Stage-separated CLI & subprocess Blender launcher for the composable virtual tensile pipeline.
+
+Stages can be invoked independently:
+  - `python3 -m pipeline presets`     : List all atomic 5-block presets & compositions
+  - `python3 -m pipeline compose ...` : Assemble & validate a 5-block sample recipe JSON
+  - `python3 -m pipeline solve ...`   : Run physics solver (CalculiX 3D / Contact-Laminate / Track 2 remap) WITHOUT Blender
+  - `python3 -m pipeline render ...`  : Run headless Blender 5.2.1 (+ Bullet RB) from an existing TrajectoryPackage
+  - `python3 -m pipeline sync-video`  : Compose 1600x720 side-by-side live-curve MP4 & run full verification
+  - `python3 -m pipeline audit`       : Static 64-parameter coverage, preset validation, & Train/Val isolation audit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from pipeline.blocks.definitions import PARAMETER_64_MAP, ComposedSampleSpec
+from pipeline.blocks.validator import audit_isolation_pool_disjointness, validate_sample
+from pipeline.presets import compose_sample, list_presets, load_composition
+from pipeline.renderer.sync_composer import compose_sync_verification_video
+from pipeline.renderer.verify import verify_rendered_sample, verify_trajectory_physics
+from pipeline.solvers import solve_trajectory
+from pipeline.trajectories.package import TrajectoryPackage, load_trajectory_package
+
+BLENDER_BIN = Path(os.environ.get("BLENDER_BIN", "/Applications/Blender.app/Contents/MacOS/Blender"))
+RUNNER_SCRIPT = Path(__file__).resolve().parent / "renderer" / "blender_runner.py"
+
+
+def render_sample(
+    spec: ComposedSampleSpec,
+    pkg: TrajectoryPackage,
+    out_dir: Path,
+    *,
+    render_video: bool = False,
+    blender_bin: Path = BLENDER_BIN,
+) -> dict[str, Any]:
+    """Launch headless Blender 5.2.1 subprocess driven purely by serialized spec + TrajectoryPackage."""
+    if not blender_bin.is_file():
+        raise RuntimeError(f"Blender binary not found at {blender_bin}")
+    spec_path = out_dir / "specs" / f"{spec.sample_id}.composed.json"
+    pkg.populated_spec.to_json(spec_path)
+
+    cmd = [
+        str(blender_bin),
+        "--background",
+        "--factory-startup",
+        "--python-exit-code",
+        "1",
+        "--python",
+        str(RUNNER_SCRIPT),
+        "--",
+        "--spec-json",
+        str(spec_path),
+        "--out-dir",
+        str(out_dir),
+    ]
+    if render_video:
+        cmd.append("--video")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Blender render failed ({proc.returncode}):\n{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}")
+
+    report_path = out_dir / "visual_checkups" / spec.sample_id / "render_report.json"
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def run_static_audit() -> dict[str, Any]:
+    """Verify 64-parameter mapping, Train/Val pool disjointness, and all registered compositions."""
+    if len(PARAMETER_64_MAP) != 64:
+        raise AssertionError(f"Expected 64 mapped parameters (A1-J8), got {len(PARAMETER_64_MAP)}")
+    disjoint = audit_isolation_pool_disjointness()
+    presets = list_presets()
+    validated_compositions: list[str] = []
+    for comp_id in presets["compositions"]:
+        spec = load_composition(comp_id)
+        validate_sample(spec)
+        validated_compositions.append(spec.sample_id)
+    return {
+        "ok": True,
+        "mapped_parameter_count": len(PARAMETER_64_MAP),
+        "isolation_pools": disjoint,
+        "presets": presets,
+        "validated_compositions": validated_compositions,
+    }
+
+
+def _resolve_spec_from_args(args: argparse.Namespace) -> ComposedSampleSpec:
+    overrides = json.loads(args.overrides) if getattr(args, "overrides", None) else None
+    if getattr(args, "spec_json", None):
+        spec = ComposedSampleSpec.from_json(Path(args.spec_json))
+        validate_sample(spec)
+        return spec
+    if getattr(args, "composition", None):
+        return load_composition(args.composition, overrides=overrides)
+    return compose_sample(
+        sample_id=args.sample_id,
+        title_zh=args.title,
+        track=args.track,
+        archetype=args.archetype,
+        seed=args.seed,
+        material_specimen=args.material_specimen,
+        apparatus_clamp=args.apparatus_clamp,
+        loading_timeline=args.loading_timeline,
+        failure_post=args.failure_post,
+        studio_camera_imaging=args.studio_camera_imaging,
+        overrides=overrides,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python3 -m pipeline", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("presets", help="List all atomic 5-block presets and compositions")
+    sub.add_parser("audit", help="Run static 64-parameter, preset, and Train/Val isolation audit")
+
+    p_comp = sub.add_parser("compose", help="Assemble 5 blocks into a validated JSON spec")
+    p_comp.add_argument("--composition", help="Pre-registered composition ID")
+    p_comp.add_argument("--sample-id")
+    p_comp.add_argument("--title", default="Custom Composed Sample")
+    p_comp.add_argument("--track", choices=("1A", "1B", "2"), default="1B")
+    p_comp.add_argument("--archetype", default="A07")
+    p_comp.add_argument("--seed", type=int, default=900000100)
+    p_comp.add_argument("--material-specimen")
+    p_comp.add_argument("--apparatus-clamp")
+    p_comp.add_argument("--loading-timeline")
+    p_comp.add_argument("--failure-post")
+    p_comp.add_argument("--studio-camera-imaging")
+    p_comp.add_argument("--overrides", help="JSON dict of block overrides")
+    p_comp.add_argument("--out-json", type=Path, required=True)
+
+    p_solve = sub.add_parser("solve", help="Run physics solver -> TrajectoryPackage (no Blender needed)")
+    p_solve.add_argument("--composition")
+    p_solve.add_argument("--spec-json")
+    p_solve.add_argument("--overrides")
+    p_solve.add_argument("--out-dir", type=Path, required=True)
+    p_solve.add_argument("--force-rerun", action="store_true")
+    p_solve.add_argument("--no-plot", action="store_true")
+
+    p_rend = sub.add_parser("render", help="Render checkups / full MP4 from solved TrajectoryPackage in Blender")
+    p_rend.add_argument("--composition")
+    p_rend.add_argument("--spec-json")
+    p_rend.add_argument("--overrides")
+    p_rend.add_argument("--out-dir", type=Path, required=True)
+    p_rend.add_argument("--video", action="store_true", help="Render full H.264 MP4 sequence")
+
+    p_sync = sub.add_parser("sync-video", help="Compose 1600x720 live-curve sync MP4 and verify all gates")
+    p_sync.add_argument("--composition")
+    p_sync.add_argument("--spec-json")
+    p_sync.add_argument("--overrides")
+    p_sync.add_argument("--out-dir", type=Path, required=True)
+
+    args = parser.parse_args(argv)
+
+    if args.command == "presets":
+        print(json.dumps(list_presets(), ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "audit":
+        print(json.dumps(run_static_audit(), ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "compose":
+        spec = _resolve_spec_from_args(args)
+        spec.to_json(args.out_json)
+        print(json.dumps({"ok": True, "sample_id": spec.sample_id, "out_json": str(args.out_json)}, ensure_ascii=False))
+        return
+
+    if args.command == "solve":
+        spec = _resolve_spec_from_args(args)
+        pkg = solve_trajectory(
+            spec,
+            args.out_dir,
+            force_rerun=args.force_rerun,
+            plot_checkup=not args.no_plot,
+        )
+        phys = verify_trajectory_physics(pkg)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "sample_id": pkg.sample_id,
+                    "provenance": pkg.provenance,
+                    "csv_path": str(pkg.csv_path),
+                    "npz_path": str(pkg.npz_path),
+                    "checkup_png": str(pkg.checkup_png_path) if pkg.checkup_png_path else None,
+                    "summary": pkg.summary,
+                    "physics_check": phys,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+
+    if args.command == "render":
+        spec = _resolve_spec_from_args(args)
+        pkg = load_trajectory_package(args.out_dir, spec.sample_id)
+        rep = render_sample(spec, pkg, args.out_dir, render_video=args.video)
+        ver = verify_rendered_sample(pkg, args.out_dir, require_video=args.video)
+        print(json.dumps({"ok": True, "render": rep, "verification": ver}, ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "sync-video":
+        spec = _resolve_spec_from_args(args)
+        pkg = load_trajectory_package(args.out_dir, spec.sample_id)
+        pure_mp4 = args.out_dir / "videos" / f"{spec.sample_id}.mp4"
+        sync_mp4 = args.out_dir / "videos" / f"{spec.sample_id}_sync_verify.mp4"
+        strip_jpg = args.out_dir / "videos" / f"{spec.sample_id}_decoded_strip.jpg"
+        comp_rep = compose_sync_verification_video(
+            pkg.populated_spec,
+            pure_mp4,
+            pkg.csv_path,
+            sync_mp4,
+            decoded_strip_jpg=strip_jpg,
+        )
+        ver = verify_rendered_sample(pkg, args.out_dir, require_video=True)
+        print(json.dumps({"ok": True, "sync": comp_rep, "verification": ver}, ensure_ascii=False, indent=2))
+        return

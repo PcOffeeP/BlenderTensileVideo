@@ -1,0 +1,16 @@
+{
+  "sample_id": "vtrain_track2_metal_ductile_45s",
+  "title_zh": "Track 2 视觉增广 · 复用 1A 有限元变形场底座 (45s 长片)",
+  "track": "2",
+  "archetype": "A01",
+  "variant": "pos",
+  "seed": 200000001,
+  "blocks": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "train_dual_col_bolted_clamped",
+    "loading_timeline": "track2_remap_ductile_45s",
+    "failure_post": "ductile_shear_cup_cone",
+    "studio_camera_imaging": "track2_workbench_fast"
+  },
+  "overrides": {}
+}

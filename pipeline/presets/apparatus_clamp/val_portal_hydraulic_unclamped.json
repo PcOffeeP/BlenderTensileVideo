@@ -1,0 +1,16 @@
+{
+  "preset_id": "val_portal_hydraulic_unclamped",
+  "machine_type": "门式机架",
+  "grip_type": "液压锯齿楔形",
+  "embed_length_mm": 18.0,
+  "load_axis": "竖直",
+  "motion_mode": "下定上动",
+  "clamp_state": "未夹紧",
+  "machine_asset_id": "val_compact_charcoal_portal",
+  "grip_asset_id": "val_hydraulic_serrated_wedge",
+  "machine_stiffness_kN_per_mm": 120.0,
+  "static_friction_limit_kN": 4.20,
+  "kinetic_friction_ratio": 0.36,
+  "crosshead_slip_speed_mm_s": 1.34,
+  "serration_slide_frames": 16
+}
