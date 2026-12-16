@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -540,7 +541,8 @@ class CalculiXSolver:
         first_event_idx = int(neck_candidates[0]) if len(neck_candidates) else int(uts_idx)
         sep_idx = (len(valid_steps) - 1) if fr.outcome == "完全断裂" else None
 
-        knee_idx = min(14, len(valid_steps) - 1)
+        yield_candidates = np.where(eng_stresses >= float(ms.yield_stress_MPa or 200.0))[0]
+        knee_idx = int(yield_candidates[0]) if len(yield_candidates) else max(1, min(14, len(valid_steps) // 5))
         field_arrays = {
             "rest_xyz": rest_xyz,
             "step_u": step_u,
@@ -593,5 +595,6 @@ class CalculiXSolver:
             measured_deformation=measured,
             field_arrays=field_arrays,
             summary=summary,
+            solver_config=asdict(sv),
         )
         return save_physical_trajectory(traj, out_dir)

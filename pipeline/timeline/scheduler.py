@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from pipeline.solvers.base import PhysicalTrajectory, ensure_experiment_matches
+from pipeline.solvers.base import PhysicalTrajectory, ensure_experiment_matches, ensure_solver_compatible
 from pipeline.spec.definitions import SampleSpec
 from pipeline.spec.geometry import smoothstep
 from pipeline.spec.validator import validate_sample
@@ -135,7 +135,26 @@ def _schedule_field_3d(
     step_disps = phys.disps_mm
     end_disp = float(phys.field_arrays.get("end_disp_mm", step_disps[-1]))
     knee_disp = float(phys.field_arrays.get("knee_disp_mm", step_disps[min(14, len(step_disps) - 1)]))
-    f_knee = f_start + min(24, max(4, (f_frac - f_start) // 12))
+    f_load_span = max(1, (f_frac - 1) - f_start)
+
+    # Anchor first_event_s (e.g. necking onset) strictly onto solved phys.first_event_idx when valid
+    f_event: int | None = None
+    event_disp: float | None = None
+    if tl.first_event_s is not None and phys.first_event_idx is not None:
+        cand_f = round(tl.first_event_s * fps)
+        cand_d = float(step_disps[min(len(step_disps) - 1, max(0, phys.first_event_idx))])
+        if f_start < cand_f < f_frac - 1 and 1e-6 < cand_d < end_disp - 1e-6:
+            f_event = cand_f
+            event_disp = cand_d
+
+    use_knee = tl.displacement_profile == "弹塑双段匀速"
+    knee_upper_f = f_event if f_event is not None else (f_frac - 1)
+    knee_upper_d = event_disp if event_disp is not None else end_disp
+    f_knee = f_start + max(4, round(0.18 * (knee_upper_f - f_start)))
+    eff_knee_disp = knee_disp if (1e-6 < knee_disp < 0.70 * knee_upper_d) else (0.12 * knee_upper_d)
+    if not use_knee or f_knee >= knee_upper_f or eff_knee_disp >= knee_upper_d - 1e-6:
+        use_knee = False
+    knee_disp = eff_knee_disp
 
     a0 = ms.area0_mm2
     a0_mid = float(phys.field_arrays.get("a0_mid_mm2", a0))
@@ -172,12 +191,30 @@ def _schedule_field_3d(
                 )
             )
         elif i < f_frac:
-            if i <= f_knee:
-                p = (i - f_start) / max(1, f_knee - f_start)
-                target_d = knee_disp * p
+            if f_event is not None and event_disp is not None:
+                if i <= f_event:
+                    if use_knee and i <= f_knee:
+                        p = (i - f_start) / max(1, f_knee - f_start)
+                        target_d = knee_disp * p
+                    elif use_knee:
+                        p = (i - f_knee) / max(1, f_event - f_knee)
+                        target_d = knee_disp + (event_disp - knee_disp) * p
+                    else:
+                        p = (i - f_start) / max(1, f_event - f_start)
+                        target_d = event_disp * p
+                else:
+                    p = (i - f_event) / max(1, (f_frac - 1) - f_event)
+                    target_d = event_disp + (end_disp - event_disp) * p
             else:
-                p = (i - f_knee) / max(1, (f_frac - 1) - f_knee)
-                target_d = knee_disp + (end_disp - knee_disp) * p
+                if use_knee and i <= f_knee:
+                    p = (i - f_start) / max(1, f_knee - f_start)
+                    target_d = knee_disp * p
+                elif use_knee:
+                    p = (i - f_knee) / max(1, (f_frac - 1) - f_knee)
+                    target_d = knee_disp + (end_disp - knee_disp) * p
+                else:
+                    p = (i - f_start) / f_load_span
+                    target_d = end_disp * p
             s_val = float(np.interp(target_d, step_disps, step_idx_arr))
             frame_fea_s[i] = s_val
             near = min(n_steps - 1, max(0, round(s_val)))
@@ -578,6 +615,7 @@ def schedule_render_trajectory(
     standardized RenderTrajectory artifacts (.csv, _field.npz, _meta.json, optional 4-in-1 .png).
     """
     ensure_experiment_matches(spec, phys)
+    ensure_solver_compatible(spec, phys)
     populated_spec = spec.with_measured_deformation(phys.measured_deformation)
     validate_sample(populated_spec, allow_populated_d2_d6=True)
 

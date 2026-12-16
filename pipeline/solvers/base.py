@@ -8,13 +8,14 @@ physical response (crosshead_disp_mm -> load, strain, deformed area, 3D fields /
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import numpy as np
 
 from pipeline.spec.definitions import MeasuredDeformation, SampleSpec, experiment_physics_fingerprint
+from pipeline.spec.validator import ValidationError
 
 DriverMode = Literal["field_3d", "rigid_slide", "multi_tow_rigid"]
 
@@ -81,6 +82,7 @@ class PhysicalTrajectory:
     measured_deformation: MeasuredDeformation
     field_arrays: dict[str, np.ndarray]
     summary: dict[str, Any]
+    solver_config: dict[str, Any] = field(default_factory=dict)
     npz_path: Path | None = None
     meta_path: Path | None = None
 
@@ -143,6 +145,7 @@ def save_physical_trajectory(traj: PhysicalTrajectory, out_dir: Path) -> Physica
             "neck_zone_width_mm": traj.measured_deformation.neck_zone_width_mm,
             "neck_center_z_mm": traj.measured_deformation.neck_center_z_mm,
         },
+        "solver_config": traj.solver_config,
         "summary": traj.summary,
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -179,6 +182,7 @@ def load_physical_trajectory(out_dir: Path, sample_id: str) -> PhysicalTrajector
         measured_deformation=MeasuredDeformation(**meta["measured_deformation"]),
         field_arrays=field_arrays,
         summary=meta["summary"],
+        solver_config=dict(meta.get("solver_config") or {}),
         npz_path=npz_path,
         meta_path=meta_path,
     )
@@ -187,7 +191,45 @@ def load_physical_trajectory(out_dir: Path, sample_id: str) -> PhysicalTrajector
 def ensure_experiment_matches(spec: SampleSpec, traj: PhysicalTrajectory) -> None:
     expected = experiment_physics_fingerprint(spec.experiment)
     if traj.experiment_sha256 != expected:
-        raise ValueError(
+        raise ValidationError(
             f"PhysicalTrajectory experiment_sha256 ({traj.experiment_sha256[:12]}) does not match "
             f"SampleSpec.experiment ({expected[:12]}) for {spec.sample_id!r}; re-run physics solve."
         )
+
+
+def ensure_solver_compatible(spec: SampleSpec, traj: PhysicalTrajectory) -> None:
+    """
+    Verify that rescheduling does not silently swap numerical solver parameters (backend, mesh,
+    image/digest, mpi_ranks) or tighten acceptance thresholds (max_ke_ie_ratio) past what the
+    solved PhysicalTrajectory actually satisfies.
+    """
+    req = asdict(spec.production.solver)
+    if traj.backend != req["backend"]:
+        raise ValidationError(
+            f"PhysicalTrajectory backend {traj.backend!r} != requested {req['backend']!r}; re-run physics solve."
+        )
+    if traj.solver_config:
+        for key in ("fea_mesh_resolution", "opencourant_image", "opencourant_digest", "mpi_ranks"):
+            if key in traj.solver_config:
+                old_val = traj.solver_config[key]
+                new_val = req[key]
+                if isinstance(old_val, list):
+                    old_val = tuple(old_val)
+                if isinstance(new_val, list):
+                    new_val = tuple(new_val)
+                if old_val != new_val:
+                    raise ValidationError(
+                        f"Solver parameter {key!r} changed ({old_val!r} -> {new_val!r}) relative to solved "
+                        f"PhysicalTrajectory for {spec.sample_id!r}; re-run physics solve."
+                    )
+
+    req_max_ke_ie = float(spec.production.solver.max_ke_ie_ratio)
+    for gate_key in ("pre_fracture_energy_gate", "energy_gate"):
+        gate = traj.summary.get(gate_key)
+        if isinstance(gate, dict) and "max_ke_ie_ratio" in gate:
+            obs = float(gate["max_ke_ie_ratio"])
+            if obs > req_max_ke_ie + 1e-12:
+                raise ValidationError(
+                    f"Tightened max_ke_ie_ratio ({req_max_ke_ie:.6f}) violated by solved PhysicalTrajectory "
+                    f"observed {gate_key}.max_ke_ie_ratio={obs:.6f} for {spec.sample_id!r}; re-run physics solve."
+                )

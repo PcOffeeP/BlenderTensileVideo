@@ -181,6 +181,12 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
         _check(-14.0 <= sc.azimuth_deg <= -6.0, f"Val azimuth_deg must be in [-14, -6]: {sc.azimuth_deg}")
 
     # 3. Specimen Geometry & Constitutive Sanity (ExperimentSpec)
+    _check(
+        ms.profile == "平板" and ms.section_shape == "矩形" and ms.geometric_feature == "无特征",
+        f"Milestone 1 solver & renderer support rectangular flat bars without cutouts "
+        f"(profile='平板', section_shape='矩形', geometric_feature='无特征'); "
+        f"got profile={ms.profile!r}, section_shape={ms.section_shape!r}, geometric_feature={ms.geometric_feature!r}",
+    )
     _check(ms.free_length_mm >= 40.0 and ms.width_mm > 0.5, "Invalid free_length_mm or width_mm")
     if ms.section_shape == "圆形":
         _check(ms.thickness_mm is None, "Circular section must have thickness_mm=None")
@@ -230,6 +236,11 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     )
 
     # 5. Director Timeline Bounds (ProductionSpec.timeline)
+    _check(
+        tl.displacement_profile in ("近似匀速", "弹塑双段匀速"),
+        f"Milestone 1 timeline scheduler supports displacement_profile in ('近似匀速', '弹塑双段匀速'); "
+        f"got {tl.displacement_profile!r}",
+    )
     _check(tl.duration_s >= 5.0 and 0.1 <= tl.load_start_s < 0.6 * tl.duration_s, "Invalid duration_s / load_start_s")
     if fr.outcome == "完全断裂":
         _check(

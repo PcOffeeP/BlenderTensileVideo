@@ -25,7 +25,7 @@ import os
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -62,10 +62,12 @@ class ContainerHealth:
     detail: str
     docker_bin: str | None = None
     actual_digest: str | None = None
+    digest_ok: bool = True
+    resolved_image_ref: str | None = None
 
     @property
     def ready(self) -> bool:
-        return self.docker_found and self.daemon_running and self.image_present
+        return self.docker_found and self.daemon_running and self.image_present and self.digest_ok
 
 
 def _fmt_i(val: int, w: int = 10) -> str:
@@ -158,16 +160,49 @@ def check_opencourant_runtime(
             docker_bin=docker_bin,
         )
     digests_raw = inspect.stdout.strip()
-    actual_digest = None
+    repo_digests: list[str] = []
     try:
-        digests = json.loads(digests_raw)
-        if digests and "@" in digests[0]:
-            actual_digest = digests[0].split("@", 1)[1]
+        parsed = json.loads(digests_raw)
+        if isinstance(parsed, list):
+            repo_digests = [str(d).strip() for d in parsed if isinstance(d, str) and "@" in d]
     except Exception:
-        pass
-    detail = f"docker {info.stdout.strip()} ready with {image}"
-    if expected_digest and actual_digest and actual_digest != expected_digest:
-        detail += f" (digest mismatch: got {actual_digest}, expected {expected_digest})"
+        repo_digests = []
+
+    actual_digest: str | None = None
+    resolved_ref: str | None = None
+    digest_ok = True
+
+    if expected_digest:
+        for entry in repo_digests:
+            _, dig = entry.split("@", 1)
+            if dig == expected_digest:
+                actual_digest = dig
+                resolved_ref = entry
+                break
+        if resolved_ref is None:
+            digest_ok = False
+            if repo_digests:
+                actual_digest = repo_digests[0].split("@", 1)[1]
+                detail = (
+                    f"docker {info.stdout.strip()} digest mismatch for {image}: "
+                    f"got {actual_digest}, expected {expected_digest}"
+                )
+            else:
+                detail = (
+                    f"docker {info.stdout.strip()} missing/unreadable RepoDigests for {image}; "
+                    f"cannot verify expected digest {expected_digest}"
+                )
+        else:
+            detail = f"docker {info.stdout.strip()} ready with pinned {resolved_ref}"
+    else:
+        if repo_digests:
+            resolved_ref = repo_digests[0]
+            actual_digest = resolved_ref.split("@", 1)[1]
+            detail = f"docker {info.stdout.strip()} ready with {resolved_ref}"
+        else:
+            resolved_ref = image
+            detail = f"docker {info.stdout.strip()} ready with local image {image} (no RepoDigests)"
+
     return ContainerHealth(
         True,
         True,
@@ -176,6 +211,8 @@ def check_opencourant_runtime(
         detail,
         docker_bin=docker_bin,
         actual_digest=actual_digest,
+        digest_ok=digest_ok,
+        resolved_image_ref=resolved_ref,
     )
 
 
@@ -231,13 +268,26 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     nu = float(ms.poisson_ratio)
     rho = float(ms.density_kg_m3) * 1e-9  # kg/mm^3
 
-    z_jaw_bot = 0.5 * L - embed
-    z_jaw_top = 0.5 * L + 2.0
+    # Align solved geometry strictly with render/actors.py:
+    # - Lower grip holds specimen below z_fixed = -0.5 * L (free span spans [-0.5 * L, +0.5 * L])
+    # - Upper jaw lower lip starts at z_jaw_bot = +0.5 * L; specimen extends embed_length_mm into the upper jaw
+    #   up to z_bar_top = +0.5 * L + embed.
+    z_fixed = -0.5 * L
+    z_jaw_bot = 0.5 * L
+    z_bar_top = 0.5 * L + embed
+    z_jaw_top = z_bar_top + 2.0
 
-    nx, ny, nz = 4, 2, 28
+    nx, ny = 4, 2
+    nz_free, nz_embed = 24, 8
+    nz = nz_free + nz_embed
     xs = np.linspace(-0.5 * W, 0.5 * W, nx + 1)
     ys = np.linspace(-0.5 * T, 0.5 * T, ny + 1)
-    zs = np.linspace(-0.5 * L, 0.5 * L, nz + 1)
+    zs = np.concatenate(
+        [
+            np.linspace(z_fixed, z_jaw_bot, nz_free + 1),
+            np.linspace(z_jaw_bot, z_bar_top, nz_embed + 1)[1:],
+        ]
+    )
 
     nodes: list[tuple[int, float, float, float]] = []
     nid_map: dict[tuple[int, int, int], int] = {}
@@ -500,6 +550,10 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "mu_s": mu_s,
         "mu_d": round(mu_d, 4),
         "embed_length_mm": embed,
+        "z_fixed_mm": round(z_fixed, 4),
+        "z_upper_jaw_lip_mm": round(z_jaw_bot, 4),
+        "z_bar_top_mm": round(z_bar_top, 4),
+        "z_jaw_top_mm": round(z_jaw_top, 4),
     }
     return starter, engine, meta
 
@@ -815,6 +869,8 @@ def parse_opencourant_slip_results(
     th_csv_path: Path,
     spec: SampleSpec,
     deck_meta: dict[str, Any],
+    *,
+    runtime_info: dict[str, Any] | None = None,
 ) -> PhysicalTrajectory:
     """Parse OpenCourant /INTER/TYPE7 unclamped stick-slip TH CSV into displacement-domain PhysicalTrajectory."""
     ms = spec.experiment.material_specimen
@@ -856,7 +912,7 @@ def parse_opencourant_slip_results(
     zero_thresh = max(0.02, 0.015 * peak_raw)
     pullout_idx: int | None = None
     for k in range(len(loads_raw)):
-        if u_jaw[k] >= 0.75 * embed and np.all(loads_raw[k : min(len(loads_raw), k + 4)] <= zero_thresh):
+        if u_jaw[k] >= 0.75 * embed and float(np.max(loads_raw[k:])) <= zero_thresh:
             pullout_idx = k
             break
 
@@ -932,11 +988,14 @@ def parse_opencourant_slip_results(
     )
 
     pullout_disp_mm = float(u_jaw[pullout_idx]) if pullout_idx is not None else None
+    rt = runtime_info or {}
     summary: dict[str, Any] = {
         "mechanism": "coulomb_stick_slip",
         "solver_engine": "OpenCourant ARM64 Explicit FEM (/INTER/TYPE7 Ifric=4)",
         "opencourant_image": spec.production.solver.opencourant_image,
-        "opencourant_digest": spec.production.solver.opencourant_digest,
+        "opencourant_resolved_image": rt.get("resolved_image_ref"),
+        "opencourant_digest": rt.get("actual_digest"),
+        "opencourant_expected_digest": spec.production.solver.opencourant_digest,
         "peak_load_kN": round(float(np.max(loads)), 6),
         "pullout_step_idx": pullout_idx,
         "pullout_disp_mm": round(pullout_disp_mm, 4) if pullout_disp_mm is not None else None,
@@ -975,6 +1034,7 @@ def parse_opencourant_slip_results(
             "frictional_energy_J": fc_pull,
         },
         summary=summary,
+        solver_config=asdict(spec.production.solver),
     )
 
 
@@ -983,6 +1043,8 @@ def parse_opencourant_cfrp_results(
     vtk_paths: list[Path],
     spec: SampleSpec,
     deck_meta: dict[str, Any],
+    *,
+    runtime_info: dict[str, Any] | None = None,
 ) -> PhysicalTrajectory:
     """
     Parse OpenCourant 4-ply + 3-cohesive-layer CFRP TH CSV & VTK erosion snapshots into
@@ -1015,31 +1077,38 @@ def parse_opencourant_cfrp_results(
     if peak_load <= 0.1:
         raise ValueError(f"OpenCourant CFRP peak load too low: {peak_load:.4f} kN")
 
-    # Identify first significant ply-drop / fracture step (where KE jumps above 2% of IE or load drops sharply)
-    first_drop_idx = peak_idx
-    for k in range(4, peak_idx + 1):
-        if ie[k] > 0.2 and (ke[k] / ie[k]) > 0.02:
-            first_drop_idx = max(4, k - 1)
+    # Determine pre-failure segment end strictly from independent mechanical load history (NEVER using KE/IE
+    # to truncate itself!). First true load drop >= 8% relative to running peak after >= 15% of global peak
+    # marks initial ply rupture; otherwise validate all the way through global peak_idx inclusive.
+    pre_failure_end = peak_idx
+    running_peak = 0.0
+    for k in range(2, peak_idx + 1):
+        if load_raw[k] > running_peak:
+            running_peak = float(load_raw[k])
+        elif running_peak >= 0.15 * peak_load and load_raw[k] < 0.92 * running_peak:
+            pre_failure_end = max(1, k - 1)
             break
 
-    # STRICT quasi-static energy gate on the pre-fracture loading segment [0 .. first_drop_idx]
+    # STRICT quasi-static energy gate on the intact pre-failure loading segment [0 .. pre_failure_end] inclusive
     pre_energy_gate = validate_quasi_static_energy(
-        ke[: max(2, first_drop_idx)],
-        ie[: max(2, first_drop_idx)],
+        ke[: pre_failure_end + 1],
+        ie[: pre_failure_end + 1],
         max_ratio=sv.max_ke_ie_ratio,
     )
 
-    # Locate complete separation step after peak_idx (load drops below 2.5% of peak and stays near zero)
+    # Locate sustained complete separation after peak_idx: load must stay <= sep_thresh through the tail
+    # (rejects transient zero followed by reloading).
     sep_raw_idx: int | None = None
     sep_thresh = max(0.35, 0.025 * peak_load)
     for k in range(peak_idx + 1, len(load_raw)):
-        if load_raw[k] <= sep_thresh:
+        if load_raw[k] <= sep_thresh and float(np.max(load_raw[k:])) <= sep_thresh:
             sep_raw_idx = k
             break
     if fr.outcome == "完全断裂" and sep_raw_idx is None:
+        tail_max = float(np.max(load_raw[peak_idx + 1 :])) if peak_idx + 1 < len(load_raw) else float(load_raw[-1])
         raise ValueError(
-            f"OpenCourant CFRP run did not reach complete separation by u_max={u_max}mm "
-            f"(end load={load_raw[-1]:.3f} kN, peak={peak_load:.3f} kN)"
+            f"OpenCourant CFRP run did not reach sustained complete separation by u_max={u_max}mm "
+            f"(end load={load_raw[-1]:.3f} kN, post-peak tail max={tail_max:.3f} kN, peak={peak_load:.3f} kN)"
         )
 
     # Parse real VTK element erosion counts
@@ -1206,7 +1275,7 @@ def parse_opencourant_cfrp_results(
     pre_mask = loads_arr > 1e-5
     min_a_pre = float(np.min(min_areas_arr[pre_mask])) if np.any(pre_mask) else 1.0
 
-    post_ke_peak = float(np.max(ke[first_drop_idx:])) if first_drop_idx < len(ke) else 0.0
+    post_ke_peak = float(np.max(ke[pre_failure_end + 1 :])) if pre_failure_end + 1 < len(ke) else 0.0
     ie_peak = float(np.max(ie)) if len(ie) else 1.0
 
     measured = MeasuredDeformation(
@@ -1217,12 +1286,16 @@ def parse_opencourant_cfrp_results(
         neck_center_z_mm=round(fr.site_coord_mm, 3),
     )
 
+    rt = runtime_info or {}
     summary: dict[str, Any] = {
         "mechanism": "laminate_delam_progressive_burst",
         "solver_engine": "OpenCourant ARM64 Explicit FEM (4-Ply + /MAT/LAW59 /FAIL/CONNECT)",
         "opencourant_image": sv.opencourant_image,
-        "opencourant_digest": sv.opencourant_digest,
+        "opencourant_resolved_image": rt.get("resolved_image_ref"),
+        "opencourant_digest": rt.get("actual_digest"),
+        "opencourant_expected_digest": sv.opencourant_digest,
         "peak_load_kN": round(float(np.max(loads_arr)), 6),
+        "pre_failure_end_raw_idx": pre_failure_end,
         "pre_fracture_energy_gate": pre_energy_gate,
         "post_fracture_ke_release_ratio": round(post_ke_peak / max(1e-9, ie_peak), 4),
         "deleted_ply_bricks": final_del_ply,
@@ -1265,6 +1338,7 @@ def parse_opencourant_cfrp_results(
             "raw_internal_energy_J": ie,
         },
         summary=summary,
+        solver_config=asdict(sv),
     )
 
 
@@ -1305,8 +1379,13 @@ def parse_opencourant_th_csv(th_csv_path: Path, spec: SampleSpec) -> PhysicalTra
     )
     regimes = tuple(r.get("regime", "loading") or "loading" for r in rows)
 
-    zero_after_peak = np.where((np.arange(len(loads)) > int(np.argmax(loads))) & (loads <= 1e-5))[0]
-    sep_idx = int(zero_after_peak[0]) if (spec.experiment.failure_rule.outcome == "完全断裂" and len(zero_after_peak)) else None
+    peak_i = int(np.argmax(loads))
+    sep_idx: int | None = None
+    if spec.experiment.failure_rule.outcome == "完全断裂":
+        for k in range(peak_i + 1, len(loads)):
+            if loads[k] <= 1e-5 and float(np.max(loads[k:])) <= 1e-5:
+                sep_idx = k
+                break
     pre_slice = slice(0, sep_idx if sep_idx is not None else len(loads))
     min_a_pre = float(np.min(min_area[pre_slice])) if len(min_area[pre_slice]) else 1.0
 
@@ -1339,11 +1418,12 @@ def parse_opencourant_th_csv(th_csv_path: Path, spec: SampleSpec) -> PhysicalTra
         true_strains=true_strains,
         true_stresses_MPa=true_stresses,
         regimes=regimes,
-        first_event_idx=int(np.argmax(loads)),
+        first_event_idx=peak_i,
         separation_idx=sep_idx,
         measured_deformation=measured,
         field_arrays={"kinetic_energy_J": ke, "internal_energy_J": ie},
         summary={"peak_load_kN": round(float(np.max(loads)), 6), "energy_gate": energy_report},
+        solver_config=asdict(sv),
     )
 
 
@@ -1370,22 +1450,33 @@ class OpenCourantSolver:
         ).hexdigest()
 
         hash_path = oc_dir / f"{job}.deck.sha256"
+        run_meta_path = oc_dir / f"{job}.run_meta.json"
         th_csv_path = oc_dir / f"{job}T01.csv"
         cached_ok = (
             not force_rerun
             and th_csv_path.is_file()
             and hash_path.is_file()
+            and run_meta_path.is_file()
             and hash_path.read_text(encoding="utf-8").strip() == deck_hash
         )
 
         solve_seconds = 0.0
+        runtime_info: dict[str, Any] = {}
+        if cached_ok:
+            try:
+                runtime_info = json.loads(run_meta_path.read_text(encoding="utf-8"))
+                if sv.opencourant_digest and runtime_info.get("actual_digest") != sv.opencourant_digest:
+                    cached_ok = False
+            except Exception:
+                cached_ok = False
+
         if not cached_ok:
             health = check_opencourant_runtime(sv.opencourant_image, expected_digest=sv.opencourant_digest)
-            if not health.ready or not health.docker_bin:
+            if not health.ready or not health.docker_bin or not health.resolved_image_ref:
                 raise OpenCourantUnavailableError(
                     f"OpenCourant explicit FEM runtime not ready ({health.detail}). "
                     "Ensure OrbStack is running (`orbctl start`) and image "
-                    f"{sv.opencourant_image} is pulled."
+                    f"{sv.opencourant_image} matching expected digest {sv.opencourant_digest or '<unpinned>'} is pulled."
                 )
 
             # Clean stale artifacts from previous runs of this job
@@ -1411,7 +1502,7 @@ class OpenCourantSolver:
                 f"{oc_dir.resolve()}:/work",
                 "-w",
                 "/work",
-                sv.opencourant_image,
+                health.resolved_image_ref,
                 "bash",
                 "-c",
                 container_cmd,
@@ -1434,13 +1525,20 @@ class OpenCourantSolver:
                         errs = [ln for ln in txt.splitlines() if any(k in ln.upper() for k in ("ERROR", "TERMIN", "NORMAL"))]
                         diag_chunks.append(f"--- {log_name} ---\n" + "\n".join(errs[-15:] or txt.splitlines()[-15:]))
                 raise RuntimeError(f"OpenCourant failed (exit={proc.returncode}):\n" + "\n".join(diag_chunks))
+            runtime_info = {
+                "actual_digest": health.actual_digest,
+                "resolved_image_ref": health.resolved_image_ref,
+                "docker_bin": health.docker_bin,
+                "solve_seconds": solve_seconds,
+            }
             hash_path.write_text(deck_hash + "\n", encoding="utf-8")
+            run_meta_path.write_text(json.dumps(runtime_info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         vtk_paths = sorted(oc_dir.glob(f"{job}A*.vtk"))
         if spec.experiment.apparatus_clamp.clamp_state == "未夹紧":
-            traj = parse_opencourant_slip_results(th_csv_path, spec, deck_meta)
+            traj = parse_opencourant_slip_results(th_csv_path, spec, deck_meta, runtime_info=runtime_info)
         else:
-            traj = parse_opencourant_cfrp_results(th_csv_path, vtk_paths, spec, deck_meta)
+            traj = parse_opencourant_cfrp_results(th_csv_path, vtk_paths, spec, deck_meta, runtime_info=runtime_info)
 
         traj.summary["solve_seconds"] = solve_seconds
         traj.summary["cached"] = cached_ok

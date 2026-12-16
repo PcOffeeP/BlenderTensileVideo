@@ -12,6 +12,7 @@ from .base import (
     PhysicalTrajectory,
     PhysicsSolver,
     ensure_experiment_matches,
+    ensure_solver_compatible,
     load_physical_trajectory,
     save_physical_trajectory,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "build_opencourant_rad_deck",
     "check_opencourant_runtime",
     "ensure_experiment_matches",
+    "ensure_solver_compatible",
     "get_solver",
     "load_physical_trajectory",
     "parse_opencourant_cfrp_results",

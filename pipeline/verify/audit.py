@@ -86,6 +86,17 @@ def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
         if max_strain >= 0.02 or disps[-1] < 0.35 * spec.experiment.apparatus_clamp.embed_length_mm:
             raise AssertionError(f"Unclamped slip invariants failed: max_strain={max_strain}, end_disp={disps[-1]}")
 
+    # Enforce quasi-static energy ratio ceiling recorded in summary against current solver spec
+    req_ke_ie = float(spec.production.solver.max_ke_ie_ratio)
+    for gate_key in ("pre_fracture_energy_gate", "energy_gate"):
+        gate = pkg.summary.get(gate_key)
+        if isinstance(gate, dict) and "max_ke_ie_ratio" in gate:
+            obs = float(gate["max_ke_ie_ratio"])
+            if obs > req_ke_ie + 1e-12:
+                raise AssertionError(
+                    f"Recorded {gate_key}.max_ke_ie_ratio={obs:.6f} exceeds solver ceiling {req_ke_ie:.6f}"
+                )
+
     return {
         "sample_id": spec.sample_id,
         "frames": len(rows),

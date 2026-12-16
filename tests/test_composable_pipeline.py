@@ -37,6 +37,8 @@ from pipeline.solvers import (
     OpenCourantUnavailableError,
     QuasiStaticEnergyViolation,
     build_opencourant_rad_deck,
+    check_opencourant_runtime,
+    ensure_solver_compatible,
     load_physical_trajectory,
     parse_opencourant_cfrp_results,
     parse_opencourant_slip_results,
@@ -604,3 +606,389 @@ def test_mesh_helpers_and_offline_cli(tmp_path: Path, capsys: pytest.CaptureFixt
     cli_main(["compose", "--composition", "t1b_anom_cfrp_delam", "--out-json", str(spec_file)])
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert pipeline.list_presets()["compositions"] == list_presets()["compositions"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Round-1 Review Regression Guards (BLOCK #1 - #7)
+# ---------------------------------------------------------------------------
+
+
+def test_cfrp_pre_fracture_single_ke_spike_cannot_bypass_gate(tmp_path: Path) -> None:
+    """BLOCK #1: A single pre-fracture KE/IE=12% spike before any load drop must fail the 5% gate."""
+    spec = load_composition("t1b_anom_cfrp_delam")
+    _, _, meta = build_opencourant_rad_deck(spec)
+    t_end = float(meta["t_end"])
+    t_ramp = float(meta["t_ramp"])
+    u_max = float(meta["u_max"])
+    n = 200
+    t = np.linspace(0.0, t_end, n)
+    v_c = u_max / (t_end - 0.5 * t_ramp)
+    u = np.where(t <= t_ramp, 0.5 * v_c * t * t / t_ramp, v_c * (t - 0.5 * t_ramp))
+    du = np.gradient(u)
+
+    # Monotonic rise to peak at u=1.0, then sharp complete drop to 0 kN
+    f = np.where(u <= 1.0, 28.0 * u, 0.0)
+    ie = np.where(u <= 1.0, np.maximum(0.5 * f * u, 0.0), 14.0)
+    ke_ok = np.where(u <= 1.0, 0.001 * ie, 4.2)  # Post-fracture KE = 30% IE is legitimate
+    ext_w = np.cumsum(f * du)
+
+    vtk_path = tmp_path / "cfrpA040.vtk"
+    vtk_path.write_text(
+        "# vtk DataFile Version 2.0\nCELL_DATA 2\n"
+        "SCALARS PART_ID int 1\nLOOKUP_TABLE default\n1 5\n"
+        "SCALARS EROSION_STATUS int 1\nLOOKUP_TABLE default\n0 0\n",
+        encoding="utf-8",
+    )
+
+    def write_csv(path: Path, ke_arr: np.ndarray) -> None:
+        with path.open("w", encoding="utf-8", newline="") as fp:
+            w = csv.DictWriter(fp, fieldnames=["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+            w.writeheader()
+            for k in range(n):
+                w.writerow(
+                    {
+                        "time": round(float(t[k]), 6),
+                        "INTERNAL ENERGY": round(float(ie[k]), 6),
+                        "KINETIC ENERGY": round(float(ke_arr[k]), 6),
+                        "EXTERNAL WORK": round(float(ext_w[k]), 6),
+                    }
+                )
+
+    ok_csv = tmp_path / "ok.csv"
+    write_csv(ok_csv, ke_ok)
+    phys = parse_opencourant_cfrp_results(ok_csv, [vtk_path], spec, meta)
+    assert phys.summary["pre_fracture_energy_gate"]["ok"] is True
+    assert phys.summary["post_fracture_ke_release_ratio"] >= 0.25
+
+    # Inject a SINGLE pre-fracture 12% KE spike while load is still rising monotonically
+    ke_spike = ke_ok.copy()
+    spike_idx = int(np.searchsorted(u, 0.55))
+    ke_spike[spike_idx] = 0.12 * ie[spike_idx]
+    bad_csv = tmp_path / "single_spike.csv"
+    write_csv(bad_csv, ke_spike)
+    with pytest.raises(QuasiStaticEnergyViolation, match="quasi-static violation"):
+        parse_opencourant_cfrp_results(bad_csv, [vtk_path], spec, meta)
+
+
+def test_cfrp_transient_zero_with_reload_not_treated_as_complete_separation(tmp_path: Path) -> None:
+    """BLOCK #2: Transient zero followed by sustained 16 kN reload must NOT be marked complete separation."""
+    spec = load_composition("t1b_anom_cfrp_delam")
+    _, _, meta = build_opencourant_rad_deck(spec)
+    t_end = float(meta["t_end"])
+    t_ramp = float(meta["t_ramp"])
+    u_max = float(meta["u_max"])
+    n = 200
+    t = np.linspace(0.0, t_end, n)
+    v_c = u_max / (t_end - 0.5 * t_ramp)
+    u = np.where(t <= t_ramp, 0.5 * v_c * t * t / t_ramp, v_c * (t - 0.5 * t_ramp))
+    du = np.gradient(u)
+
+    # Peak 30 kN -> brief 0 kN dip -> sustained 16 kN reload through end
+    f = np.zeros(n, dtype=np.float64)
+    for k in range(n):
+        if u[k] <= 0.9:
+            f[k] = 33.3 * u[k]
+        elif u[k] <= 1.0:
+            f[k] = 0.0
+        else:
+            f[k] = 16.0
+    ie = np.maximum(0.5 * f * u, 0.01)
+    ke = 0.001 * ie
+    ext_w = np.cumsum(f * du)
+
+    csv_path = tmp_path / "reload.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as fp:
+        w = csv.DictWriter(fp, fieldnames=["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+        w.writeheader()
+        for k in range(n):
+            w.writerow(
+                {
+                    "time": round(float(t[k]), 6),
+                    "INTERNAL ENERGY": round(float(ie[k]), 6),
+                    "KINETIC ENERGY": round(float(ke[k]), 6),
+                    "EXTERNAL WORK": round(float(ext_w[k]), 6),
+                }
+            )
+    with pytest.raises(ValueError, match="sustained complete separation"):
+        parse_opencourant_cfrp_results(csv_path, [], spec, meta)
+
+    # Also verify generic parse_opencourant_th_csv rejects transient zero followed by reload
+    th_reload = tmp_path / "generic_reload.csv"
+    th_reload.write_text(
+        "disp_mm,load_kN,gauge_elong_mm,min_area_ratio,kinetic_energy_J,internal_energy_J,regime\n"
+        "0.0,0.0,0.0,1.0,0.0,0.0,idle\n"
+        "0.6,25.0,0.30,0.996,0.010,1.00,elastic\n"
+        "0.8,0.0,0.35,0.996,0.010,1.00,delam_drop\n"
+        "1.0,16.0,0.45,0.995,0.010,1.20,delam_reload\n",
+        encoding="utf-8",
+    )
+    assert parse_opencourant_th_csv(th_reload, spec).separation_idx is None
+
+
+def test_slip_deck_geometry_matches_render_actors_span_and_embed() -> None:
+    """BLOCK #3: Solved unclamped slip bar spans [-L/2, +L/2+embed] with upper jaw lip at +L/2."""
+    base = load_composition("t1b_anom_unclamped_slip")
+    for embed in (16.0, 22.0):
+        spec = replace(
+            base,
+            experiment=replace(
+                base.experiment,
+                apparatus_clamp=replace(base.experiment.apparatus_clamp, embed_length_mm=embed),
+            ),
+        )
+        L = float(spec.experiment.material_specimen.free_length_mm)
+        starter, _, meta = build_opencourant_rad_deck(spec)
+        lines = starter.splitlines()
+
+        node_z: dict[int, float] = {}
+        bar_nids: set[int] = set()
+        jaw_nids: set[int] = set()
+        section = ""
+        for ln in lines:
+            if ln.startswith("/"):
+                section = ln.strip()
+                continue
+            if section == "/NODE":
+                parts = ln.split()
+                if len(parts) == 4:
+                    node_z[int(parts[0])] = float(parts[3])
+            elif section == "/BRICK/1":
+                parts = [int(x) for x in ln.split()]
+                bar_nids.update(parts[1:])
+            elif section == "/BRICK/2":
+                parts = [int(x) for x in ln.split()]
+                jaw_nids.update(parts[1:])
+
+        bar_zs = [node_z[n] for n in bar_nids]
+        jaw_zs = [node_z[n] for n in jaw_nids]
+        assert min(bar_zs) == pytest.approx(-0.5 * L)
+        assert max(bar_zs) == pytest.approx(0.5 * L + embed)
+        assert any(abs(z - 0.5 * L) < 1e-6 for z in bar_zs)
+        assert min(jaw_zs) == pytest.approx(0.5 * L)
+        assert max(jaw_zs) == pytest.approx(0.5 * L + embed + 2.0)
+        assert meta["z_fixed_mm"] == pytest.approx(-0.5 * L)
+        assert meta["z_upper_jaw_lip_mm"] == pytest.approx(0.5 * L)
+        assert meta["z_bar_top_mm"] == pytest.approx(0.5 * L + embed)
+
+
+def test_reschedule_rejects_solver_config_change_and_tightened_ke_gate(tmp_path: Path) -> None:
+    """BLOCK #4: Rescheduling cannot bypass solver_config changes or tightened max_ke_ie_ratio."""
+    spec = load_composition("t1b_anom_cfrp_delam")
+    _, _, meta = build_opencourant_rad_deck(spec)
+    csv_path, vtk_paths = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, meta, high_ke=False)
+    phys = save_physical_trajectory(parse_opencourant_cfrp_results(csv_path, vtk_paths, spec, meta), tmp_path)
+    loaded = load_physical_trajectory(tmp_path, spec.sample_id)
+
+    # Tightening max_ke_ie_ratio below observed (~0.001) must fail during schedule and verify
+    tighter = replace(
+        spec,
+        production=replace(spec.production, solver=replace(spec.production.solver, max_ke_ie_ratio=0.0001)),
+    )
+    with pytest.raises(ValidationError, match="Tightened max_ke_ie_ratio"):
+        schedule_render_trajectory(tighter, loaded, tmp_path / "tight", plot_checkup=False)
+
+    # Mutating mpi_ranks or opencourant_digest must be rejected without re-solve
+    diff_ranks = replace(
+        spec,
+        production=replace(spec.production, solver=replace(spec.production.solver, mpi_ranks=2)),
+    )
+    with pytest.raises(ValidationError, match="mpi_ranks"):
+        ensure_solver_compatible(diff_ranks, loaded)
+
+    diff_digest = replace(
+        spec,
+        production=replace(
+            spec.production,
+            solver=replace(spec.production.solver, opencourant_digest="sha256:0000000000000000"),
+        ),
+    )
+    with pytest.raises(ValidationError, match="opencourant_digest"):
+        schedule_render_trajectory(diff_digest, loaded, tmp_path / "diff_dig", plot_checkup=False)
+
+
+def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLOCK #5 & #6: field_3d honors first_event_s + displacement_profile; validator rejects unsupported profiles/geometries."""
+    spec = load_composition("t1a_metal_ductile_fea")
+
+    # BLOCK #5: Unsupported displacement profiles rejected upfront
+    for bad_prof in ("缓起加速", "分段停载"):
+        bad_spec = replace(
+            spec,
+            production=replace(
+                spec.production,
+                timeline=replace(spec.production.timeline, displacement_profile=bad_prof),  # type: ignore[arg-type]
+            ),
+        )
+        with pytest.raises(ValidationError, match="displacement_profile"):
+            validate_sample(bad_spec)
+
+    # BLOCK #6: Unsupported Milestone-1 geometries (cutout / circular rod) rejected upfront
+    with_hole = replace(
+        spec,
+        experiment=replace(
+            spec.experiment,
+            material_specimen=replace(spec.experiment.material_specimen, geometric_feature="中心孔"),
+        ),
+    )
+    with pytest.raises(ValidationError, match="geometric_feature"):
+        validate_sample(with_hole)
+
+    round_rod = replace(
+        spec,
+        experiment=replace(
+            spec.experiment,
+            material_specimen=replace(
+                spec.experiment.material_specimen,
+                profile="圆棒",
+                section_shape="圆形",
+                thickness_mm=None,
+            ),
+        ),
+    )
+    with pytest.raises(ValidationError, match="Milestone 1"):
+        validate_sample(round_rod)
+
+    # BLOCK #5: field_3d scheduler honors first_event_s and distinguishes 近似匀速 vs 弹塑双段匀速
+    mesh = build_c3d8i_octant_mesh(spec)
+    rest_xyz = mesh["rest_xyz"]
+    n_nodes = rest_xyz.shape[0]
+    fea_dir = tmp_path / "fea"
+    fea_dir.mkdir(parents=True, exist_ok=True)
+    fake_frd = fea_dir / f"{spec.sample_id}.frd"
+    fake_dat = fea_dir / f"{spec.sample_id}.dat"
+
+    def make_fake_u(eps_z: float) -> np.ndarray:
+        u = np.zeros((n_nodes, 3), dtype=np.float64)
+        z = rest_xyz[:, 2]
+        neck = 1.0 + 1.8 * eps_z * np.exp(-0.5 * (z / 10.0) ** 2)
+        radial_shrink = 1.0 - (1.0 / np.sqrt(np.maximum(1.0, (1.0 + eps_z) * neck)))
+        u[:, 0] = -rest_xyz[:, 0] * radial_shrink
+        u[:, 1] = -rest_xyz[:, 1] * radial_shrink
+        u[:, 2] = (z - z[0]) * eps_z
+        return u
+
+    fake_steps = [(round(0.05 * k, 6), make_fake_u(0.032 * k)) for k in range(1, 21)]
+    fake_rf = {t: (3000.0 + 2500.0 * min(1.0, t * 2.0) - 800.0 * max(0.0, t - 0.5)) for t, _ in fake_steps}
+    monkeypatch.setattr("pipeline.solvers.calculix.CCX_BIN", Path("/bin/sh"))
+    monkeypatch.setattr(
+        "pipeline.solvers.calculix.subprocess.run",
+        lambda *a, **kw: (
+            fake_frd.write_text("m", encoding="utf-8"),
+            fake_dat.write_text("m", encoding="utf-8"),
+            type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})(),
+        )[-1],
+    )
+    monkeypatch.setattr("pipeline.solvers.calculix.parse_frd_displacements", lambda p, n: fake_steps)
+    monkeypatch.setattr("pipeline.solvers.calculix.parse_dat_rf_top", lambda p: fake_rf)
+
+    phys = CalculiXSolver().solve(spec, tmp_path)
+
+    # Also check BLOCK #4 on CalculiX mesh resolution mutation
+    diff_mesh = replace(
+        spec,
+        production=replace(spec.production, solver=replace(spec.production.solver, fea_mesh_resolution=(2, 2, 10))),
+    )
+    with pytest.raises(ValidationError, match="fea_mesh_resolution"):
+        schedule_render_trajectory(diff_mesh, phys, tmp_path / "diff_mesh", plot_checkup=False)
+
+    # Compare first_event_s=11.2 vs first_event_s=7.5
+    spec_early = replace(
+        spec,
+        production=replace(
+            spec.production,
+            timeline=replace(spec.production.timeline, first_event_s=7.5),
+        ),
+    )
+    pkg_late = schedule_render_trajectory(spec, phys, tmp_path / "late", plot_checkup=False)
+    pkg_early = schedule_render_trajectory(spec_early, phys, tmp_path / "early", plot_checkup=False)
+    rows_late = load_curve_csv_rows(pkg_late.csv_path)
+    rows_early = load_curve_csv_rows(pkg_early.csv_path)
+    t_neck_late = next(r["time_sec"] for r in rows_late if r["local_neck_ratio"] <= 0.85)
+    t_neck_early = next(r["time_sec"] for r in rows_early if r["local_neck_ratio"] <= 0.85)
+    assert t_neck_early < t_neck_late - 2.0
+
+    # Compare 近似匀速 vs 弹塑双段匀速 explicitly
+    spec_uniform = replace(
+        spec,
+        production=replace(
+            spec.production,
+            timeline=replace(spec.production.timeline, displacement_profile="近似匀速"),
+        ),
+    )
+    spec_bilinear = replace(
+        spec,
+        production=replace(
+            spec.production,
+            timeline=replace(spec.production.timeline, displacement_profile="弹塑双段匀速"),
+        ),
+    )
+    pkg_uni = schedule_render_trajectory(spec_uniform, phys, tmp_path / "uni", plot_checkup=False)
+    pkg_bi = schedule_render_trajectory(spec_bilinear, phys, tmp_path / "bi", plot_checkup=False)
+    rows_uni = load_curve_csv_rows(pkg_uni.csv_path)
+    rows_bi = load_curve_csv_rows(pkg_bi.csv_path)
+    mid_f = round(3.0 * spec.production.timeline.fps)
+    assert abs(rows_bi[mid_f]["crosshead_disp_mm"] - rows_uni[mid_f]["crosshead_disp_mm"]) > 0.1
+
+
+def test_opencourant_digest_verification_fail_closed_and_immutable_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLOCK #7: Digest mismatch or unreadable RepoDigests fails closed; matching digest runs immutable repo@sha256 ref."""
+    spec = load_composition("t1b_anom_unclamped_slip")
+    expected_dig = spec.production.solver.opencourant_digest
+    assert expected_dig and expected_dig.startswith("sha256:")
+    pinned_ref = f"opencourant/opencourant@{expected_dig}"
+
+    monkeypatch.setattr("pipeline.solvers.opencourant.resolve_docker_binary", lambda: "/mock/docker")
+
+    # (a) Mismatch -> ready=False & OpenCourantUnavailableError
+    def run_mismatch(cmd, **kw):
+        if cmd[1] == "info":
+            return type("P", (), {"returncode": 0, "stdout": "29.8.2 aarch64", "stderr": ""})()
+        return type("P", (), {"returncode": 0, "stdout": json.dumps(["opencourant/opencourant@sha256:deadbeef"]), "stderr": ""})()
+
+    monkeypatch.setattr("pipeline.solvers.opencourant.subprocess.run", run_mismatch)
+    h_bad = check_opencourant_runtime(spec.production.solver.opencourant_image, expected_digest=expected_dig)
+    assert h_bad.ready is False and h_bad.digest_ok is False and h_bad.resolved_image_ref is None
+    with pytest.raises(OpenCourantUnavailableError, match="digest mismatch"):
+        OpenCourantSolver().solve(spec, tmp_path / "mismatch", force_rerun=True)
+
+    # (b) Empty RepoDigests -> ready=False & OpenCourantUnavailableError
+    def run_empty_dig(cmd, **kw):
+        if cmd[1] == "info":
+            return type("P", (), {"returncode": 0, "stdout": "29.8.2 aarch64", "stderr": ""})()
+        return type("P", (), {"returncode": 0, "stdout": "[]", "stderr": ""})()
+
+    monkeypatch.setattr("pipeline.solvers.opencourant.subprocess.run", run_empty_dig)
+    h_empty = check_opencourant_runtime(spec.production.solver.opencourant_image, expected_digest=expected_dig)
+    assert h_empty.ready is False and h_empty.digest_ok is False
+    with pytest.raises(OpenCourantUnavailableError, match="RepoDigests"):
+        OpenCourantSolver().solve(spec, tmp_path / "empty_dig", force_rerun=True)
+
+    # (c) Exact match -> ready=True, runs immutable repo@sha256 ref, records verified digest
+    _, _, deck_meta = build_opencourant_rad_deck(spec)
+    docker_run_cmds: list[list[str]] = []
+
+    def run_match(cmd, **kw):
+        if cmd[1] == "info":
+            return type("P", (), {"returncode": 0, "stdout": "29.8.2 aarch64", "stderr": ""})()
+        if cmd[1] == "image":
+            return type("P", (), {"returncode": 0, "stdout": json.dumps([pinned_ref]), "stderr": ""})()
+        docker_run_cmds.append(list(cmd))
+        oc_dir = Path(cmd[cmd.index("-v") + 1].split(":", 1)[0])
+        job = spec.sample_id[:36]
+        _write_synthetic_slip_th_csv(oc_dir / f"{job}T01.csv", deck_meta)
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr("pipeline.solvers.opencourant.subprocess.run", run_match)
+    h_ok = check_opencourant_runtime(spec.production.solver.opencourant_image, expected_digest=expected_dig)
+    assert h_ok.ready is True and h_ok.digest_ok is True and h_ok.resolved_image_ref == pinned_ref
+
+    phys = OpenCourantSolver().solve(spec, tmp_path / "match_run", force_rerun=True)
+    assert len(docker_run_cmds) == 1
+    assert pinned_ref in docker_run_cmds[0]
+    assert spec.production.solver.opencourant_image not in docker_run_cmds[0]
+    assert phys.summary["opencourant_digest"] == expected_dig
+    assert phys.summary["opencourant_resolved_image"] == pinned_ref
