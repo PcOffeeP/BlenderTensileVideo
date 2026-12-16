@@ -263,21 +263,37 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             "Complete fracture requires first_event_s and final_separation_s",
         )
         _check(
-            tl.load_start_s < tl.first_event_s < tl.final_separation_s < tl.duration_s - 1.0,
-            "Non-monotonic fracture timeline (must satisfy load_start_s < first_event_s < final_separation_s)",
+            fr.progression_steps is not None and fr.progression_steps >= 1,
+            "Complete fracture requires progression_steps >= 1",
         )
         f_start_q = round(tl.load_start_s * tl.fps)
         f_event_q = round(tl.first_event_s * tl.fps)
         f_frac_q = round(tl.final_separation_s * tl.fps)
-        _check(
-            f_start_q < f_event_q < f_frac_q - 1,
-            f"Quantized fracture timeline frames cannot represent distinct load_start (F{f_start_q}), "
-            f"first_event (F{f_event_q}), final loaded frame (F{f_frac_q - 1}), and separation (F{f_frac_q}) at fps={tl.fps}",
-        )
-        _check(
-            fr.progression_steps is not None and fr.progression_steps >= 1,
-            "Complete fracture requires progression_steps >= 1",
-        )
+        if is_cfrp_driver:
+            # CFRP multi_tow_rigid derives tear onset from progression_steps, allowing 1-step (same frame)
+            # or 2-step (adjacent frame) brittle snap when delam_stages is empty.
+            _check(
+                tl.load_start_s < tl.first_event_s <= tl.final_separation_s < tl.duration_s - 1.0,
+                "Non-monotonic fracture timeline (must satisfy load_start_s < first_event_s <= final_separation_s)",
+            )
+            f_tear_q = f_frac_q - (fr.progression_steps - 1)
+            _check(
+                f_start_q < f_event_q <= f_tear_q <= f_frac_q,
+                f"Quantized CFRP fracture frames inconsistent: load_start=F{f_start_q}, "
+                f"first_event=F{f_event_q}, tear_onset=F{f_tear_q}, separation=F{f_frac_q} at fps={tl.fps}",
+            )
+        else:
+            # field_3d anchors first_event_s onto an interior pre-fracture FEA state, requiring distinct frames
+            # for load_start < first_event < final_loaded (f_frac - 1) < separation (f_frac).
+            _check(
+                tl.load_start_s < tl.first_event_s < tl.final_separation_s < tl.duration_s - 1.0,
+                "Non-monotonic fracture timeline (must satisfy load_start_s < first_event_s < final_separation_s)",
+            )
+            _check(
+                f_start_q < f_event_q < f_frac_q - 1,
+                f"Quantized fracture timeline frames cannot represent distinct load_start (F{f_start_q}), "
+                f"first_event (F{f_event_q}), final loaded frame (F{f_frac_q - 1}), and separation (F{f_frac_q}) at fps={tl.fps}",
+            )
         if ms.material_family == "复材" and fr.progression_steps > 1:
             n_tows_total = ms.tow_grid[0] * ms.tow_grid[1]
             _check(

@@ -882,6 +882,47 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
     )
     validate_sample(spec_14_4)
 
+    # Round-3 regression guard: CFRP 1-step (same frame F413) & 2-step (adjacent F412->F413) brittle snap
+    # without pre-delamination must validate, schedule, and pass verify_trajectory_physics.
+    cfrp_base = load_composition("t1b_anom_cfrp_delam")
+    for p_steps, ev_s, exp_tear_f in ((1, 13.766667, 413), (2, 13.733333, 412)):
+        brittle_cfrp = replace(
+            cfrp_base,
+            sample_id=f"t1b_cfrp_brittle_{p_steps}step",
+            experiment=replace(
+                cfrp_base.experiment,
+                failure_rule=replace(
+                    cfrp_base.experiment.failure_rule,
+                    delam_stages=(),
+                    delam_opening_style="none",
+                    debond_length_mm=0.0,
+                    debond_opening_mm=0.0,
+                    progression_steps=p_steps,
+                ),
+            ),
+            production=replace(
+                cfrp_base.production,
+                timeline=replace(
+                    cfrp_base.production.timeline,
+                    first_event_s=ev_s,
+                    final_separation_s=13.766667,
+                ),
+            ),
+        )
+        validate_sample(brittle_cfrp)
+        _, _, b_meta = build_opencourant_rad_deck(brittle_cfrp)
+        b_dir = tmp_path / f"brittle_{p_steps}"
+        b_dir.mkdir()
+        b_csv, b_vtks = _write_synthetic_cfrp_th_csv_and_vtk(b_dir, b_meta, high_ke=False)
+        b_phys = parse_opencourant_cfrp_results(b_csv, b_vtks, brittle_cfrp, b_meta)
+        b_pkg = schedule_render_trajectory(brittle_cfrp, b_phys, b_dir, plot_checkup=False)
+        assert verify_trajectory_physics(b_pkg)["physics_ok"] is True
+        b_npz = np.load(b_pkg.npz_path, allow_pickle=False)
+        assert int(b_npz["tear_start_frame"]) == exp_tear_f
+        assert int(b_npz["full_sep_frame"]) == 413
+        b_rows = load_curve_csv_rows(b_pkg.csv_path)
+        assert b_rows[412]["load_kN"] > 0.0 and b_rows[413]["load_kN"] == 0.0
+
     # BLOCK #6: Unsupported Milestone-1 geometries (cutout / circular rod) rejected upfront
     with_hole = replace(
         spec,
