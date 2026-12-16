@@ -1310,9 +1310,86 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     with pytest.raises(ValidationError, match="sample_seed"):
         schedule_render_trajectory(cfrp_diff_seed, phys, tmp_path / "cfrp_diff_seed", plot_checkup=False)
 
-    # (8c) Two-stage CFRP: first_event_s just fitting before tear onset (F406 -> [406, 409] < F411) passes,
-    #      while 1 frame later (F407 -> would require F410 > F409) fails loudly!
-    phys_2drop = replace(phys, field_arrays={**phys.field_arrays, "delam_step_indices": np.array([120, 180], dtype=np.int64)})
+    # (8c) Two-stage CFRP with real 2 pre-peak load drops:
+    #      - At first_event_s=12.0s, stage-2 activation, early splinter release, AND 2nd CSV load drop must occur
+    #        on the EXACT same frame (zero 1-frame drift).
+    #      - Tight spacing F406 -> [406, 409] < F411 passes and aligns, while F407 fails loudly!
+    n_2d = 281
+    t_2d = np.linspace(0.0, t_end, n_2d)
+    u_2d = np.where(t_2d <= t_ramp, 0.5 * v_m * t_2d * t_2d / t_ramp, v_m * (t_2d - 0.5 * t_ramp))
+    f_2d = np.zeros(n_2d, dtype=np.float64)
+    ie_2d = np.zeros(n_2d, dtype=np.float64)
+    ke_2d = np.zeros(n_2d, dtype=np.float64)
+    for k in range(n_2d):
+        uk = u_2d[k]
+        if uk < 0.72:
+            f_2d[k] = 35.0 * uk
+            ie_2d[k] = 0.5 * f_2d[k] * uk
+            ke_2d[k] = 0.001 * ie_2d[k]
+        elif uk < 0.76:
+            f_2d[k] = 25.2 - 55.0 * (uk - 0.72)  # Drop #1 (~25.2 -> 23.0 kN)
+            ie_2d[k] = 9.0
+            ke_2d[k] = 0.002 * ie_2d[k]
+        elif uk < 0.94:
+            f_2d[k] = 23.0 + 26.0 * (uk - 0.76)  # Reload to ~27.7 kN
+            ie_2d[k] = 11.0
+            ke_2d[k] = 0.002 * ie_2d[k]
+        elif uk < 0.98:
+            f_2d[k] = 27.68 - 42.0 * (uk - 0.94)  # Drop #2 (~27.7 -> 26.0 kN)
+            ie_2d[k] = 13.0
+            ke_2d[k] = 0.002 * ie_2d[k]
+        elif uk < 1.10:
+            f_2d[k] = 26.0 + 18.0 * (uk - 0.98)  # Reload to peak ~28.2 kN
+            ie_2d[k] = 15.0
+            ke_2d[k] = 0.002 * ie_2d[k]
+        elif uk < 1.15:
+            f_2d[k] = 10.0 * (1.0 - (uk - 1.10) / 0.05)
+            ie_2d[k] = 15.0
+            ke_2d[k] = 3.0
+        else:
+            f_2d[k] = 0.0
+            ie_2d[k] = 15.0
+            ke_2d[k] = 2.0
+    ew_2d = np.cumsum(f_2d * np.gradient(u_2d))
+    csv_2d = tmp_path / "cfrp_2drop.csv"
+    with csv_2d.open("w", encoding="utf-8", newline="") as fp:
+        w = csv.DictWriter(fp, fieldnames=["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+        w.writeheader()
+        for k in range(n_2d):
+            w.writerow(
+                {
+                    "time": round(float(t_2d[k]), 6),
+                    "INTERNAL ENERGY": round(float(ie_2d[k]), 6),
+                    "KINETIC ENERGY": round(float(ke_2d[k]), 6),
+                    "EXTERNAL WORK": round(float(ew_2d[k]), 6),
+                }
+            )
+    phys_2drop = parse_opencourant_cfrp_results(csv_2d, vtk_paths, cfrp, m1)
+    assert len(phys_2drop.field_arrays["delam_step_indices"]) == 2
+
+    cfrp_12s = replace(
+        cfrp,
+        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=12.0)),
+    )
+    pkg_12s = schedule_render_trajectory(cfrp_12s, phys_2drop, tmp_path / "cfrp_12s_sync", plot_checkup=False)
+    f1_12, f2_12 = pkg_12s.summary["delam_drop_frames"]
+    rows_12s = load_curve_csv_rows(pkg_12s.csv_path)
+    npz_12s = np.load(pkg_12s.npz_path, allow_pickle=False)
+    assert f1_12 == 360
+    assert rows_12s[f2_12]["curve_regime"] == "delam_drop"
+    assert rows_12s[f2_12]["load_kN"] < rows_12s[f2_12 - 1]["load_kN"]
+    assert int(npz_12s["frame_active_delam_stage"][f2_12 - 1]) == 1
+    assert int(npz_12s["frame_active_delam_stage"][f2_12]) == 2
+    plan_12s = build_cfrp_burst_plan(
+        pkg_12s.populated_spec,
+        rows_12s,
+        delam_drop_frames=[f1_12, f2_12],
+        tear_start_frame=int(npz_12s["tear_start_frame"]),
+        full_sep_frame=int(npz_12s["full_sep_frame"]),
+    )
+    early_rel = sorted({sh.release_frame for sh in plan_12s.shards if sh.release_frame < int(npz_12s["tear_start_frame"])})
+    assert early_rel == [f2_12]
+
     cfrp_fit = replace(
         cfrp,
         production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=406 / 30.0)),
@@ -1320,6 +1397,8 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     pkg_fit = schedule_render_trajectory(cfrp_fit, phys_2drop, tmp_path / "cfrp_2drop_fit", plot_checkup=False)
     assert pkg_fit.summary["delam_drop_frames"] == [406, 409]
     assert pkg_fit.summary["delam_drop_frames"][-1] < pkg_fit.summary["tear_start_frame"]
+    rows_fit = load_curve_csv_rows(pkg_fit.csv_path)
+    assert rows_fit[409]["curve_regime"] == "delam_drop"
 
     cfrp_tight = replace(
         cfrp,
@@ -1358,6 +1437,25 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     _write_synthetic_slip_th_csv(slip_csv, s_meta)
     slip_phys = parse_opencourant_slip_results(slip_csv, slip, s_meta)
     assert slip_phys.summary["energy_gate"]["ok"] is True
+
+    # (9b) Verify unclamped_start_sec matches scheduled slip_onset_frame for both first_event_s=None and explicit value
+    pts_slip = [round(i / 30.0, 6) for i in range(slip.total_frames)]
+    for ev_val in (None, 4.0):
+        slip_ev = replace(
+            slip,
+            production=replace(slip.production, timeline=replace(slip.production.timeline, first_event_s=ev_val)),
+        )
+        pkg_ev = schedule_render_trajectory(slip_ev, slip_phys, tmp_path / f"slip_ev_{ev_val}", plot_checkup=False)
+        tl_ev = build_downstream_timeline_entry(
+            pkg_ev.populated_spec,
+            pts_slip,
+            csv_rows=load_curve_csv_rows(pkg_ev.csv_path),
+            slip_onset_frame=pkg_ev.summary.get("slip_onset_frame"),
+        )
+        assert tl_ev["unclamped_start_sec"] == pts_slip[int(pkg_ev.summary["slip_onset_frame"])]
+        # Even without explicit slip_onset_frame kwarg, fallback matches scheduler
+        tl_ev_fb = build_downstream_timeline_entry(pkg_ev.populated_spec, pts_slip)
+        assert tl_ev_fb["unclamped_start_sec"] == pts_slip[int(pkg_ev.summary["slip_onset_frame"])]
 
     # Fixed IE=1.0 J, huge EXTERNAL WORK=500 J, KE=0.12 J (KE/IE=12% > 5%, even though KE/EW=0.024%) -> MUST FAIL!
     slip_bad_csv = tmp_path / "slip_bad_ke_ie.csv"

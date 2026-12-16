@@ -1193,7 +1193,7 @@ def parse_opencourant_cfrp_results(
                 local_pk_idx = k
             elif local_pk >= 0.15 * peak_load and (local_pk - fk) >= 0.025 * local_pk:
                 if not delam_drop_steps or (k - delam_drop_steps[-1]) >= 8:
-                    delam_drop_steps.append(local_pk_idx + 1)
+                    delam_drop_steps.append(k)
                 in_drop = True
                 local_pk = fk
                 local_pk_idx = k

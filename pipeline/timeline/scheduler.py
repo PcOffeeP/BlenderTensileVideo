@@ -456,10 +456,11 @@ def _schedule_multi_tow_rigid(
         f_anchor = cand_f
         s_anchor = delam_steps[0]
         mapped = [f_anchor]
+        curve_end_f = f_tear_start - 1
         for idx_s, s_k in enumerate(delam_steps[1:], start=1):
             if n_pre > s_anchor:
                 frac = (s_k - s_anchor) / max(1, n_pre - s_anchor)
-                f_k = f_anchor + round(frac * (max_delam_f - f_anchor))
+                f_k = f_anchor + round(frac * (curve_end_f - f_anchor))
             else:
                 f_k = mapped[-1] + 3
             stage_upper = max_delam_f - 3 * (n_stages - 1 - idx_s)
@@ -480,6 +481,21 @@ def _schedule_multi_tow_rigid(
             hi = max_delam_f - 3 * (n_stages - 1 - idx_s)
             mapped.append(max(lo, min(hi, f_k)))
         delam_drop_frames = mapped
+
+    # Build one shared strictly-monotonic piecewise-linear frame->step knot map so EVERY delamination
+    # stage activation, early splinter release, and CSV load drop fall on the exact same video frame.
+    if delam_drop_frames:
+        knot_frames = np.array(
+            [float(f_start), *[float(df) for df in delam_drop_frames], float(f_tear_start - 1)],
+            dtype=np.float64,
+        )
+        knot_steps = np.array(
+            [0.0, *[float(sk) for sk in delam_steps], float(n_pre)],
+            dtype=np.float64,
+        )
+    else:
+        knot_frames = np.array([float(f_start), float(f_tear_start - 1)], dtype=np.float64)
+        knot_steps = np.array([0.0, float(n_pre)], dtype=np.float64)
 
     pre_idx = np.arange(n_pre + 1, dtype=np.float64)
     a0 = ms.area0_mm2
@@ -516,16 +532,7 @@ def _schedule_multi_tow_rigid(
             continue
 
         if i < f_tear_start:
-            if f_anchor is not None and s_anchor is not None:
-                if i <= f_anchor:
-                    p = (i - f_start) / max(1, f_anchor - f_start)
-                    s_val = p * s_anchor
-                else:
-                    p = (i - f_anchor) / max(1, (f_tear_start - 1) - f_anchor)
-                    s_val = s_anchor + p * (n_pre - s_anchor)
-            else:
-                p = (i - f_start) / pre_load_frames
-                s_val = p * n_pre
+            s_val = float(np.interp(float(i), knot_frames, knot_steps))
             near = min(n_pre, max(0, round(s_val)))
             ch_mm = float(np.interp(s_val, pre_idx, phys.disps_mm[: n_pre + 1]))
             load_kN = float(np.interp(s_val, pre_idx, phys.loads_kN[: n_pre + 1]))

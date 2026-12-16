@@ -156,6 +156,7 @@ def build_downstream_timeline_entry(
     csv_rows: list[dict[str, Any]] | None = None,
     *,
     delam_drop_frames: list[int] | None = None,
+    slip_onset_frame: int | None = None,
 ) -> dict[str, Any]:
     tl = spec.production.timeline
     fps = int(tl.fps)
@@ -180,7 +181,14 @@ def build_downstream_timeline_entry(
         f_delam = None
 
     has_unclamped = ac.clamp_state == "未夹紧"
-    f_unclamped = round((tl.first_event_s or tl.load_start_s) * fps) if has_unclamped else None
+    if has_unclamped:
+        if slip_onset_frame is not None:
+            f_unclamped: int | None = int(slip_onset_frame)
+        else:
+            eff_slip_s = tl.first_event_s if tl.first_event_s is not None else max(tl.load_start_s + 0.5, 2.6)
+            f_unclamped = round(eff_slip_s * fps)
+    else:
+        f_unclamped = None
     has_explosive = fr.mechanism == "爆炸性断裂"
     has_partial_crack = fr.outcome == "局部破坏但仍连接"
     f_crack = round(tl.first_event_s * fps) if (has_partial_crack and tl.first_event_s is not None) else None
@@ -317,6 +325,7 @@ def verify_rendered_sample(
             p_info["pts_table"],
             csv_rows=csv_rows,
             delam_drop_frames=pkg.summary.get("delam_drop_frames"),
+            slip_onset_frame=pkg.summary.get("slip_onset_frame"),
         )
         tl_dir = out_dir / "timelines"
         tl_dir.mkdir(parents=True, exist_ok=True)
