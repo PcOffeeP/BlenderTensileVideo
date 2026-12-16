@@ -13,7 +13,7 @@
   "production": {
     "timeline": "cfrp_delam_20s_30fps",
     "studio": "val_eevee_optical_lab_front",
-    "solver": "laminate_tows_legacy"
+    "solver": "opencourant_explicit_arm64"
   },
   "overrides": {}
 }

@@ -1,4 +1,4 @@
-"""Layer 2 pluggable displacement-domain physics solver registry & dispatcher."""
+"""Layer 2 pluggable displacement-domain physics solver registry (Plan B: CalculiX + OpenCourant)."""
 
 from __future__ import annotations
 
@@ -16,24 +16,26 @@ from .base import (
     save_physical_trajectory,
 )
 from .calculix import CCX_BIN, CalculiXSolver
-from .laminate_tows import LaminateTowsLegacySolver
 from .opencourant import (
+    DEFAULT_OPENCOURANT_DIGEST,
+    DEFAULT_OPENCOURANT_IMAGE,
     ContainerHealth,
     OpenCourantSolver,
     OpenCourantUnavailableError,
     QuasiStaticEnergyViolation,
     build_opencourant_rad_deck,
     check_opencourant_runtime,
+    parse_opencourant_cfrp_results,
+    parse_opencourant_slip_results,
     parse_opencourant_th_csv,
+    parse_vtk_erosion_series,
+    resolve_docker_binary,
     validate_quasi_static_energy,
 )
-from .slip_contact import SlipContactLegacySolver
 
 SOLVER_REGISTRY: dict[str, PhysicsSolver] = {
     "calculix": CalculiXSolver(),
     "opencourant": OpenCourantSolver(),
-    "slip_contact_legacy": SlipContactLegacySolver(),
-    "laminate_tows_legacy": LaminateTowsLegacySolver(),
 }
 
 
@@ -59,21 +61,25 @@ __all__ = [
     "CCX_BIN",
     "CalculiXSolver",
     "ContainerHealth",
+    "DEFAULT_OPENCOURANT_DIGEST",
+    "DEFAULT_OPENCOURANT_IMAGE",
     "DriverMode",
-    "LaminateTowsLegacySolver",
     "OpenCourantSolver",
     "OpenCourantUnavailableError",
     "PhysicalTrajectory",
     "PhysicsSolver",
     "QuasiStaticEnergyViolation",
     "SOLVER_REGISTRY",
-    "SlipContactLegacySolver",
     "build_opencourant_rad_deck",
     "check_opencourant_runtime",
     "ensure_experiment_matches",
     "get_solver",
     "load_physical_trajectory",
+    "parse_opencourant_cfrp_results",
+    "parse_opencourant_slip_results",
     "parse_opencourant_th_csv",
+    "parse_vtk_erosion_series",
+    "resolve_docker_binary",
     "save_physical_trajectory",
     "solve_physical_trajectory",
     "validate_quasi_static_energy",

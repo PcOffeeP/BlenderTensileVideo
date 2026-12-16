@@ -4,5 +4,7 @@
   "fea_mesh_resolution": [8, 4, 24, 16],
   "timeout_sec": 180,
   "max_ke_ie_ratio": 0.05,
-  "opencourant_image": "docker.io/opencourant/opencourant:latest-20261006"
+  "opencourant_image": "docker.io/opencourant/opencourant:latest",
+  "opencourant_digest": "sha256:b3f042fe55bd856476bd1acc8ba9c55faa3f964e9d53b53eba3b3c7de5e4e874",
+  "mpi_ranks": 4
 }

@@ -13,7 +13,7 @@
   "production": {
     "timeline": "unclamped_slip_20s_30fps",
     "studio": "val_eevee_optical_lab_front",
-    "solver": "slip_contact_legacy"
+    "solver": "opencourant_explicit_arm64"
   },
   "overrides": {
     "production": {

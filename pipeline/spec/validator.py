@@ -206,11 +206,12 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
 
     _check(sv.timeout_sec > 0, f"Solver timeout_sec must be > 0, got {sv.timeout_sec}")
     _check(0.0 < sv.max_ke_ie_ratio <= 0.10, f"Solver max_ke_ie_ratio must lie in (0, 0.10], got {sv.max_ke_ie_ratio}")
+    _check(1 <= sv.mpi_ranks <= 8, f"Solver mpi_ranks must lie in [1, 8] to avoid MPI spin-lock contention, got {sv.mpi_ranks}")
 
     if ac.clamp_state == "未夹紧":
         _check(
-            sv.backend in ("opencourant", "slip_contact_legacy"),
-            f"Unclamped stick-slip requires 'opencourant' or 'slip_contact_legacy', got {sv.backend!r}",
+            sv.backend == "opencourant",
+            f"Unclamped stick-slip requires backend='opencourant' (Plan B), got {sv.backend!r}",
         )
         _check(
             ac.static_friction_limit_kN is not None and ac.static_friction_limit_kN > 0.0,
@@ -219,8 +220,8 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
         _check(fr.outcome == "未呈现破坏", "Unclamped slip specimen must have outcome='未呈现破坏'")
     elif ms.material_family == "复材" and fr.delam_stages:
         _check(
-            sv.backend in ("opencourant", "laminate_tows_legacy"),
-            f"CFRP delamination requires 'opencourant' or 'laminate_tows_legacy', got {sv.backend!r}",
+            sv.backend == "opencourant",
+            f"CFRP delamination requires backend='opencourant' (Plan B), got {sv.backend!r}",
         )
 
     _check(

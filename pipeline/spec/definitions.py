@@ -18,12 +18,7 @@ from typing import Any, Literal
 
 TrackKind = Literal["1A", "1B", "2"]
 PoolKind = Literal["train", "val"]
-SolverBackend = Literal[
-    "calculix",
-    "opencourant",
-    "slip_contact_legacy",
-    "laminate_tows_legacy",
-]
+SolverBackend = Literal["calculix", "opencourant"]
 
 
 @dataclass(frozen=True)
@@ -203,7 +198,9 @@ class SolverConfig:
     fea_mesh_resolution: tuple[int, int, int, int] = (8, 4, 24, 16)
     timeout_sec: int = 120
     max_ke_ie_ratio: float = 0.05
-    opencourant_image: str = "docker.io/opencourant/opencourant:latest-20261006"
+    opencourant_image: str = "docker.io/opencourant/opencourant:latest"
+    opencourant_digest: str = "sha256:b3f042fe55bd856476bd1acc8ba9c55faa3f964e9d53b53eba3b3c7de5e4e874"
+    mpi_ranks: int = 4
 
 
 @dataclass(frozen=True)

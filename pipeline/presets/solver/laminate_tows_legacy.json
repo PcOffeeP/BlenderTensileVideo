@@ -1,8 +1,0 @@
-{
-  "preset_id": "laminate_tows_legacy",
-  "backend": "laminate_tows_legacy",
-  "fea_mesh_resolution": [8, 4, 24, 16],
-  "timeout_sec": 60,
-  "max_ke_ie_ratio": 0.05,
-  "opencourant_image": "docker.io/opencourant/opencourant:latest-20261006"
-}
