@@ -22,7 +22,7 @@ import numpy as np
 from pipeline.solvers.base import PhysicalTrajectory, ensure_experiment_matches, ensure_solver_compatible
 from pipeline.spec.definitions import SampleSpec
 from pipeline.spec.geometry import smoothstep
-from pipeline.spec.validator import validate_sample
+from pipeline.spec.validator import ValidationError, validate_sample
 
 CSV_COLUMNS: tuple[str, ...] = (
     "frame_idx",
@@ -137,13 +137,18 @@ def _schedule_field_3d(
     knee_disp = float(phys.field_arrays.get("knee_disp_mm", step_disps[min(14, len(step_disps) - 1)]))
     f_load_span = max(1, (f_frac - 1) - f_start)
 
-    # Anchor first_event_s (e.g. necking onset) strictly onto solved phys.first_event_idx when valid
+    # Anchor first_event_s (e.g. necking onset) strictly onto solved phys.first_event_idx; never silently drop
     f_event: int | None = None
     event_disp: float | None = None
     if tl.first_event_s is not None and phys.first_event_idx is not None:
         cand_f = round(tl.first_event_s * fps)
         cand_d = float(step_disps[min(len(step_disps) - 1, max(0, phys.first_event_idx))])
-        if f_start < cand_f < f_frac - 1 and 1e-6 < cand_d < end_disp - 1e-6:
+        if 1e-6 < cand_d < end_disp - 1e-6:
+            if not (f_start < cand_f < f_frac - 1):
+                raise ValidationError(
+                    f"Cannot anchor first_event_s={tl.first_event_s} (F{cand_f}) between load_start (F{f_start}) "
+                    f"and final loaded frame (F{f_frac - 1}) before separation (F{f_frac}) at fps={fps}."
+                )
             f_event = cand_f
             event_disp = cand_d
 

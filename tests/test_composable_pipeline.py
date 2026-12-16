@@ -805,6 +805,30 @@ def test_reschedule_rejects_solver_config_change_and_tightened_ke_gate(tmp_path:
     with pytest.raises(ValidationError, match="opencourant_digest"):
         schedule_render_trajectory(diff_digest, loaded, tmp_path / "diff_dig", plot_checkup=False)
 
+    # Round-2 BLOCK #1: Legacy PhysicalTrajectory missing solver_config (or missing key) MUST be rejected!
+    legacy_empty = replace(loaded, solver_config={})
+    with pytest.raises(ValidationError, match="missing solver_config"):
+        schedule_render_trajectory(diff_ranks, legacy_empty, tmp_path / "legacy_empty", plot_checkup=False)
+    with pytest.raises(ValidationError, match="missing solver_config"):
+        ensure_solver_compatible(spec, legacy_empty)
+
+    partial_cfg = dict(loaded.solver_config)
+    partial_cfg.pop("mpi_ranks", None)
+    legacy_partial = replace(loaded, solver_config=partial_cfg)
+    with pytest.raises(ValidationError, match="missing required solver_config key 'mpi_ranks'"):
+        schedule_render_trajectory(spec, legacy_partial, tmp_path / "legacy_partial", plot_checkup=False)
+
+    # Modern PhysicalTrajectory with ONLY TimelinePlan changed succeeds without re-solving
+    timeline_only = replace(
+        spec,
+        production=replace(
+            spec.production,
+            timeline=replace(spec.production.timeline, duration_s=24.0, final_separation_s=16.0, post_observe_s=8.0),
+        ),
+    )
+    pkg_ok = schedule_render_trajectory(timeline_only, loaded, tmp_path / "timeline_only", plot_checkup=False)
+    assert verify_trajectory_physics(pkg_ok)["physics_ok"] is True
+
 
 def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -812,7 +836,7 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
     """BLOCK #5 & #6: field_3d honors first_event_s + displacement_profile; validator rejects unsupported profiles/geometries."""
     spec = load_composition("t1a_metal_ductile_fea")
 
-    # BLOCK #5: Unsupported displacement profiles rejected upfront
+    # BLOCK #5: Unsupported displacement profiles rejected upfront (including 弹塑双段匀速 on slip & CFRP drivers)
     for bad_prof in ("缓起加速", "分段停载"):
         bad_spec = replace(
             spec,
@@ -823,6 +847,40 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
         )
         with pytest.raises(ValidationError, match="displacement_profile"):
             validate_sample(bad_spec)
+
+    for non_field_cid in ("t1b_anom_unclamped_slip", "t1b_anom_cfrp_delam"):
+        nf_spec = load_composition(non_field_cid)
+        nf_bi = replace(
+            nf_spec,
+            production=replace(
+                nf_spec.production,
+                timeline=replace(nf_spec.production.timeline, displacement_profile="弹塑双段匀速"),
+            ),
+        )
+        with pytest.raises(ValidationError, match="not implemented"):
+            validate_sample(nf_bi)
+
+    # Round-2 BLOCK #2: first_event_s colliding with final loaded frame (F434) or separation (F435) must fail loudly
+    for bad_t in (14.466667, 14.5):
+        bad_event_spec = replace(
+            spec,
+            production=replace(
+                spec.production,
+                timeline=replace(spec.production.timeline, first_event_s=bad_t),
+            ),
+        )
+        with pytest.raises(ValidationError, match="Quantized fracture timeline|Non-monotonic fracture timeline"):
+            validate_sample(bad_event_spec)
+
+    # Placeable near-fracture first_event_s=14.4 (F432 < F434) passes validation
+    spec_14_4 = replace(
+        spec,
+        production=replace(
+            spec.production,
+            timeline=replace(spec.production.timeline, first_event_s=14.4),
+        ),
+    )
+    validate_sample(spec_14_4)
 
     # BLOCK #6: Unsupported Milestone-1 geometries (cutout / circular rod) rejected upfront
     with_hole = replace(
@@ -909,6 +967,14 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
     t_neck_early = next(r["time_sec"] for r in rows_early if r["local_neck_ratio"] <= 0.85)
     assert t_neck_early < t_neck_late - 2.0
 
+    pkg_14_4 = schedule_render_trajectory(spec_14_4, phys, tmp_path / "ev_14_4", plot_checkup=False)
+    rows_14_4 = load_curve_csv_rows(pkg_14_4.csv_path)
+    assert phys.first_event_idx is not None
+    event_d = float(phys.disps_mm[phys.first_event_idx])
+    f_14_4 = round(14.4 * spec.production.timeline.fps)
+    assert rows_14_4[f_14_4]["crosshead_disp_mm"] == pytest.approx(event_d, abs=1e-4)
+    assert rows_14_4[f_14_4 - 1]["crosshead_disp_mm"] < event_d
+
     # Compare 近似匀速 vs 弹塑双段匀速 explicitly
     spec_uniform = replace(
         spec,
@@ -992,3 +1058,14 @@ def test_opencourant_digest_verification_fail_closed_and_immutable_ref(
     assert spec.production.solver.opencourant_image not in docker_run_cmds[0]
     assert phys.summary["opencourant_digest"] == expected_dig
     assert phys.summary["opencourant_resolved_image"] == pinned_ref
+
+    # Round-2 NON-BLOCKING: Empty string or None digest rejected by both validator and OpenCourantSolver.solve
+    for empty_dig in ("", None):
+        unpinned = replace(
+            spec,
+            production=replace(spec.production, solver=replace(spec.production.solver, opencourant_digest=empty_dig)),
+        )
+        with pytest.raises(ValidationError, match="pinned sha256 opencourant_digest"):
+            validate_sample(unpinned)
+        with pytest.raises(OpenCourantUnavailableError, match="pinned sha256 opencourant_digest"):
+            OpenCourantSolver().solve(unpinned, tmp_path / f"unpinned_{empty_dig}", force_rerun=True)

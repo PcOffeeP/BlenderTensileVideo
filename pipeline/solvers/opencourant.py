@@ -1440,6 +1440,10 @@ class OpenCourantSolver:
         force_rerun: bool = False,
     ) -> PhysicalTrajectory:
         sv = spec.production.solver
+        if not isinstance(sv.opencourant_digest, str) or not sv.opencourant_digest.strip().startswith("sha256:"):
+            raise OpenCourantUnavailableError(
+                f"OpenCourantSolver.solve requires a pinned sha256 opencourant_digest; got {sv.opencourant_digest!r}"
+            )
         job = spec.sample_id[:36]
         oc_dir = out_dir / "opencourant" / spec.sample_id
         oc_dir.mkdir(parents=True, exist_ok=True)

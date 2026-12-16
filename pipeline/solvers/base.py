@@ -197,31 +197,48 @@ def ensure_experiment_matches(spec: SampleSpec, traj: PhysicalTrajectory) -> Non
         )
 
 
+REQUIRED_SOLVER_CONFIG_KEYS: tuple[str, ...] = (
+    "fea_mesh_resolution",
+    "opencourant_image",
+    "opencourant_digest",
+    "mpi_ranks",
+)
+
+
 def ensure_solver_compatible(spec: SampleSpec, traj: PhysicalTrajectory) -> None:
     """
     Verify that rescheduling does not silently swap numerical solver parameters (backend, mesh,
-    image/digest, mpi_ranks) or tighten acceptance thresholds (max_ke_ie_ratio) past what the
-    solved PhysicalTrajectory actually satisfies.
+    image/digest, mpi_ranks), reuse legacy PhysicalTrajectory artifacts lacking solver_config
+    provenance, or tighten acceptance thresholds (max_ke_ie_ratio) past what the solved
+    PhysicalTrajectory actually satisfies.
     """
     req = asdict(spec.production.solver)
     if traj.backend != req["backend"]:
         raise ValidationError(
             f"PhysicalTrajectory backend {traj.backend!r} != requested {req['backend']!r}; re-run physics solve."
         )
-    if traj.solver_config:
-        for key in ("fea_mesh_resolution", "opencourant_image", "opencourant_digest", "mpi_ranks"):
-            if key in traj.solver_config:
-                old_val = traj.solver_config[key]
-                new_val = req[key]
-                if isinstance(old_val, list):
-                    old_val = tuple(old_val)
-                if isinstance(new_val, list):
-                    new_val = tuple(new_val)
-                if old_val != new_val:
-                    raise ValidationError(
-                        f"Solver parameter {key!r} changed ({old_val!r} -> {new_val!r}) relative to solved "
-                        f"PhysicalTrajectory for {spec.sample_id!r}; re-run physics solve."
-                    )
+    if not isinstance(traj.solver_config, dict) or not traj.solver_config:
+        raise ValidationError(
+            f"PhysicalTrajectory for {spec.sample_id!r} is missing solver_config provenance (legacy artifact); "
+            "re-run physics solve."
+        )
+    for key in REQUIRED_SOLVER_CONFIG_KEYS:
+        if key not in traj.solver_config:
+            raise ValidationError(
+                f"PhysicalTrajectory for {spec.sample_id!r} is missing required solver_config key {key!r}; "
+                "re-run physics solve."
+            )
+        old_val = traj.solver_config[key]
+        new_val = req[key]
+        if isinstance(old_val, list):
+            old_val = tuple(old_val)
+        if isinstance(new_val, list):
+            new_val = tuple(new_val)
+        if old_val != new_val:
+            raise ValidationError(
+                f"Solver parameter {key!r} changed ({old_val!r} -> {new_val!r}) relative to solved "
+                f"PhysicalTrajectory for {spec.sample_id!r}; re-run physics solve."
+            )
 
     req_max_ke_ie = float(spec.production.solver.max_ke_ie_ratio)
     for gate_key in ("pre_fracture_energy_gate", "energy_gate"):

@@ -213,6 +213,11 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     _check(sv.timeout_sec > 0, f"Solver timeout_sec must be > 0, got {sv.timeout_sec}")
     _check(0.0 < sv.max_ke_ie_ratio <= 0.10, f"Solver max_ke_ie_ratio must lie in (0, 0.10], got {sv.max_ke_ie_ratio}")
     _check(1 <= sv.mpi_ranks <= 8, f"Solver mpi_ranks must lie in [1, 8] to avoid MPI spin-lock contention, got {sv.mpi_ranks}")
+    if sv.backend == "opencourant":
+        _check(
+            isinstance(sv.opencourant_digest, str) and sv.opencourant_digest.strip().startswith("sha256:"),
+            f"OpenCourant solver requires a pinned sha256 opencourant_digest (empty/None disables pinning); got {sv.opencourant_digest!r}",
+        )
 
     if ac.clamp_state == "未夹紧":
         _check(
@@ -236,11 +241,21 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     )
 
     # 5. Director Timeline Bounds (ProductionSpec.timeline)
-    _check(
-        tl.displacement_profile in ("近似匀速", "弹塑双段匀速"),
-        f"Milestone 1 timeline scheduler supports displacement_profile in ('近似匀速', '弹塑双段匀速'); "
-        f"got {tl.displacement_profile!r}",
-    )
+    is_slip_driver = ac.clamp_state == "未夹紧"
+    is_cfrp_driver = (not is_slip_driver) and (ms.material_family == "复材")
+    if is_slip_driver or is_cfrp_driver:
+        driver_label = "unclamped slip (rigid_slide)" if is_slip_driver else "CFRP laminate (multi_tow_rigid)"
+        _check(
+            tl.displacement_profile == "近似匀速",
+            f"Timeline displacement_profile={tl.displacement_profile!r} is not implemented for {driver_label}; "
+            "only '近似匀速' is supported.",
+        )
+    else:
+        _check(
+            tl.displacement_profile in ("近似匀速", "弹塑双段匀速"),
+            f"Milestone 1 field_3d timeline scheduler supports displacement_profile in ('近似匀速', '弹塑双段匀速'); "
+            f"got {tl.displacement_profile!r}",
+        )
     _check(tl.duration_s >= 5.0 and 0.1 <= tl.load_start_s < 0.6 * tl.duration_s, "Invalid duration_s / load_start_s")
     if fr.outcome == "完全断裂":
         _check(
@@ -248,8 +263,16 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             "Complete fracture requires first_event_s and final_separation_s",
         )
         _check(
-            tl.load_start_s < tl.first_event_s <= tl.final_separation_s < tl.duration_s - 1.0,
-            "Non-monotonic fracture timeline",
+            tl.load_start_s < tl.first_event_s < tl.final_separation_s < tl.duration_s - 1.0,
+            "Non-monotonic fracture timeline (must satisfy load_start_s < first_event_s < final_separation_s)",
+        )
+        f_start_q = round(tl.load_start_s * tl.fps)
+        f_event_q = round(tl.first_event_s * tl.fps)
+        f_frac_q = round(tl.final_separation_s * tl.fps)
+        _check(
+            f_start_q < f_event_q < f_frac_q - 1,
+            f"Quantized fracture timeline frames cannot represent distinct load_start (F{f_start_q}), "
+            f"first_event (F{f_event_q}), final loaded frame (F{f_frac_q - 1}), and separation (F{f_frac_q}) at fps={tl.fps}",
         )
         _check(
             fr.progression_steps is not None and fr.progression_steps >= 1,
