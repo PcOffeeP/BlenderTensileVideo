@@ -1367,38 +1367,40 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     phys_2drop = parse_opencourant_cfrp_results(csv_2d, vtk_paths, cfrp, m1)
     assert len(phys_2drop.field_arrays["delam_step_indices"]) == 2
 
-    cfrp_12s = replace(
-        cfrp,
-        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=12.0)),
-    )
-    pkg_12s = schedule_render_trajectory(cfrp_12s, phys_2drop, tmp_path / "cfrp_12s_sync", plot_checkup=False)
-    f1_12, f2_12 = pkg_12s.summary["delam_drop_frames"]
-    rows_12s = load_curve_csv_rows(pkg_12s.csv_path)
-    npz_12s = np.load(pkg_12s.npz_path, allow_pickle=False)
-    assert f1_12 == 360
-    assert rows_12s[f2_12]["curve_regime"] == "delam_drop"
-    assert rows_12s[f2_12]["load_kN"] < rows_12s[f2_12 - 1]["load_kN"]
-    assert int(npz_12s["frame_active_delam_stage"][f2_12 - 1]) == 1
-    assert int(npz_12s["frame_active_delam_stage"][f2_12]) == 2
-    plan_12s = build_cfrp_burst_plan(
-        pkg_12s.populated_spec,
-        rows_12s,
-        delam_drop_frames=[f1_12, f2_12],
-        tear_start_frame=int(npz_12s["tear_start_frame"]),
-        full_sep_frame=int(npz_12s["full_sep_frame"]),
-    )
-    early_rel = sorted({sh.release_frame for sh in plan_12s.shards if sh.release_frame < int(npz_12s["tear_start_frame"])})
-    assert early_rel == [f2_12]
+    for label, ev_s in (("default_8_2s", 8.2), ("mid_12_0s", 12.0), ("tight_406", 406 / 30.0)):
+        sp_case = replace(
+            cfrp,
+            production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=ev_s)),
+        )
+        pkg_case = schedule_render_trajectory(sp_case, phys_2drop, tmp_path / f"cfrp_{label}", plot_checkup=False)
+        f1_c, f2_c = pkg_case.summary["delam_drop_frames"]
+        rows_c = load_curve_csv_rows(pkg_case.csv_path)
+        npz_c = np.load(pkg_case.npz_path, allow_pickle=False)
+        assert f1_c == round(ev_s * 30)
+        assert f2_c < pkg_case.summary["tear_start_frame"]
+        # Stage 1 & Stage 2: exact frame-locked transition from non-drop/stage-(k-1) to drop/stage-k with strict load drop
+        assert rows_c[f1_c - 1]["curve_regime"] != "delam_drop"
+        assert rows_c[f1_c]["curve_regime"] == "delam_drop"
+        assert rows_c[f1_c]["load_kN"] < rows_c[f1_c - 1]["load_kN"]
+        assert int(npz_c["frame_active_delam_stage"][f1_c - 1]) == 0
+        assert int(npz_c["frame_active_delam_stage"][f1_c]) == 1
 
-    cfrp_fit = replace(
-        cfrp,
-        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=406 / 30.0)),
-    )
-    pkg_fit = schedule_render_trajectory(cfrp_fit, phys_2drop, tmp_path / "cfrp_2drop_fit", plot_checkup=False)
-    assert pkg_fit.summary["delam_drop_frames"] == [406, 409]
-    assert pkg_fit.summary["delam_drop_frames"][-1] < pkg_fit.summary["tear_start_frame"]
-    rows_fit = load_curve_csv_rows(pkg_fit.csv_path)
-    assert rows_fit[409]["curve_regime"] == "delam_drop"
+        # Verify stage-2 onset: prior frame is stage 1 (not yet stage-2 drop), trigger frame flips stage 2 + drops load + releases early shards
+        assert int(npz_c["frame_active_delam_stage"][f2_c - 1]) == 1
+        assert int(npz_c["frame_active_delam_stage"][f2_c]) == 2
+        if f2_c - f1_c > 5:
+            assert rows_c[f2_c - 1]["curve_regime"] == "delam_reload"
+        assert rows_c[f2_c]["curve_regime"] == "delam_drop"
+        assert rows_c[f2_c]["load_kN"] < rows_c[f2_c - 1]["load_kN"]
+        plan_c = build_cfrp_burst_plan(
+            pkg_case.populated_spec,
+            rows_c,
+            delam_drop_frames=[f1_c, f2_c],
+            tear_start_frame=int(npz_c["tear_start_frame"]),
+            full_sep_frame=int(npz_c["full_sep_frame"]),
+        )
+        early_rel = sorted({sh.release_frame for sh in plan_c.shards if sh.release_frame < int(npz_c["tear_start_frame"])})
+        assert early_rel == [f2_c]
 
     cfrp_tight = replace(
         cfrp,

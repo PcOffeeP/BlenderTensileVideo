@@ -483,16 +483,25 @@ def _schedule_multi_tow_rigid(
         delam_drop_frames = mapped
 
     # Build one shared strictly-monotonic piecewise-linear frame->step knot map so EVERY delamination
-    # stage activation, early splinter release, and CSV load drop fall on the exact same video frame.
+    # stage activation, early splinter release, and CSV load drop fall on the exact same video frame,
+    # while preserving each drop's immediately preceding solved local peak on frame (df_k - 1).
     if delam_drop_frames:
-        knot_frames = np.array(
-            [float(f_start), *[float(df) for df in delam_drop_frames], float(f_tear_start - 1)],
-            dtype=np.float64,
-        )
-        knot_steps = np.array(
-            [0.0, *[float(sk) for sk in delam_steps], float(n_pre)],
-            dtype=np.float64,
-        )
+        kf_list: list[float] = [float(f_start)]
+        ks_list: list[float] = [0.0]
+        prev_s = 0
+        for df_k, sk in zip(delam_drop_frames, delam_steps):
+            if sk > prev_s + 1:
+                s_pk = prev_s + int(np.argmax(phys.loads_kN[prev_s:sk]))
+                if prev_s < s_pk < sk and (df_k - 1) > int(kf_list[-1]):
+                    kf_list.append(float(df_k - 1))
+                    ks_list.append(float(s_pk))
+            kf_list.append(float(df_k))
+            ks_list.append(float(sk))
+            prev_s = sk
+        kf_list.append(float(f_tear_start - 1))
+        ks_list.append(float(n_pre))
+        knot_frames = np.array(kf_list, dtype=np.float64)
+        knot_steps = np.array(ks_list, dtype=np.float64)
     else:
         knot_frames = np.array([float(f_start), float(f_tear_start - 1)], dtype=np.float64)
         knot_steps = np.array([0.0, float(n_pre)], dtype=np.float64)
@@ -543,13 +552,23 @@ def _schedule_multi_tow_rigid(
             s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
             e_true = math.log(1.0 + max(0.0, e_eng))
 
-            # Derive active delamination stage cleanly from projected frame triggers
+            # Derive active delamination stage and discrete curve_regime strictly from the same
+            # frame triggers (zero round(s_val) 1-frame lead/lag skew).
             act_stage = 0
             open_frac = 0.0
             for st_idx, df_trig in enumerate(delam_drop_frames, start=1):
                 if i >= df_trig:
                     act_stage = st_idx
                     open_frac = smoothstep(0.0, 5.0, float(i - df_trig))
+
+            if delam_drop_frames:
+                if act_stage == 0:
+                    regime_i = "toe_in" if (i - f_start) < max(2, (delam_drop_frames[0] - f_start) // 10) else "elastic"
+                else:
+                    df_cur = delam_drop_frames[act_stage - 1]
+                    regime_i = "delam_drop" if (i - df_cur) <= 4 else "delam_reload"
+            else:
+                regime_i = phys.regimes[near]
 
             frame_ch[i] = ch_mm
             frame_eps[i] = float(np.interp(s_val, pre_idx, step_eps[: n_pre + 1]))
@@ -571,7 +590,7 @@ def _schedule_multi_tow_rigid(
                     eng_stress_MPa=round(s_eng, 4),
                     true_strain=round(e_true, 6),
                     true_stress_MPa=round(s_true, 4),
-                    curve_regime=phys.regimes[near],
+                    curve_regime=regime_i,
                 )
             )
         elif f_sep is not None and i < f_sep:
