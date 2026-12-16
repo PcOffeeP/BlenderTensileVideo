@@ -448,7 +448,7 @@ def _schedule_multi_tow_rigid(
         cand_f = round(tl.first_event_s * fps)
         max_delam_f = f_tear_start - 2
         n_stages = len(delam_steps)
-        if not (f_start < cand_f <= max_delam_f) or (cand_f + 3 * (n_stages - 1) > max_delam_f):
+        if not (f_start + 1 < cand_f <= max_delam_f) or (cand_f + 3 * (n_stages - 1) > max_delam_f):
             raise ValidationError(
                 f"Cannot schedule {n_stages} CFRP delamination stage(s) starting at first_event_s={tl.first_event_s} "
                 f"(F{cand_f}) with >=3-frame spacing strictly before tear onset F{f_tear_start} (max F{max_delam_f}) at fps={fps}."
@@ -566,7 +566,10 @@ def _schedule_multi_tow_rigid(
                     regime_i = "toe_in" if (i - f_start) < max(2, (delam_drop_frames[0] - f_start) // 10) else "elastic"
                 else:
                     df_cur = delam_drop_frames[act_stage - 1]
-                    regime_i = "delam_drop" if (i - df_cur) <= 4 else "delam_reload"
+                    next_df = delam_drop_frames[act_stage] if act_stage < len(delam_drop_frames) else None
+                    # Truncate prior stage's delam_drop strictly before next stage's pre-drop peak (next_df - 1)
+                    max_drop_f = min(df_cur + 4, next_df - 2) if next_df is not None else (df_cur + 4)
+                    regime_i = "delam_drop" if i <= max_drop_f else "delam_reload"
             else:
                 regime_i = phys.regimes[near]
 

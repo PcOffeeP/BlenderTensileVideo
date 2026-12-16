@@ -1367,7 +1367,13 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     phys_2drop = parse_opencourant_cfrp_results(csv_2d, vtk_paths, cfrp, m1)
     assert len(phys_2drop.field_arrays["delam_step_indices"]) == 2
 
-    for label, ev_s in (("default_8_2s", 8.2), ("mid_12_0s", 12.0), ("tight_406", 406 / 30.0)):
+    for label, ev_s in (
+        ("default_8_2s", 8.2),
+        ("mid_12_0s", 12.0),
+        ("tight_404_gap5", 404 / 30.0),
+        ("tight_405_gap4", 405 / 30.0),
+        ("tight_406_gap3", 406 / 30.0),
+    ):
         sp_case = replace(
             cfrp,
             production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=ev_s)),
@@ -1385,11 +1391,11 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
         assert int(npz_c["frame_active_delam_stage"][f1_c - 1]) == 0
         assert int(npz_c["frame_active_delam_stage"][f1_c]) == 1
 
-        # Verify stage-2 onset: prior frame is stage 1 (not yet stage-2 drop), trigger frame flips stage 2 + drops load + releases early shards
+        # Verify stage-2 onset across ALL spacings (including 3/4/5-frame tight schedules):
+        # prior peak frame is ALWAYS delam_reload (stage 1), trigger frame ALWAYS switches to delam_drop (stage 2)
         assert int(npz_c["frame_active_delam_stage"][f2_c - 1]) == 1
         assert int(npz_c["frame_active_delam_stage"][f2_c]) == 2
-        if f2_c - f1_c > 5:
-            assert rows_c[f2_c - 1]["curve_regime"] == "delam_reload"
+        assert rows_c[f2_c - 1]["curve_regime"] == "delam_reload"
         assert rows_c[f2_c]["curve_regime"] == "delam_drop"
         assert rows_c[f2_c]["load_kN"] < rows_c[f2_c - 1]["load_kN"]
         plan_c = build_cfrp_burst_plan(
