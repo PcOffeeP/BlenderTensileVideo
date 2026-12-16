@@ -36,6 +36,7 @@ from pipeline.spec.geometry import (
     effective_free_length_mm,
     measure_elastic_elongations,
     smoothstep,
+    tow_grid_partitions,
 )
 
 from .base import PhysicalTrajectory, save_physical_trajectory
@@ -390,7 +391,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     u_pull = round(embed + max(6.0, 0.375 * embed), 3)
     t_pull_dur = 60.0
     t_end = t_clamp + t_pull_dur
-    t_ramp = 4.0
+    t_ramp = 6.0
 
     pinch_pts = [
         (0.0, 0.0),
@@ -469,6 +470,12 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "/GRNOD/NODE/7",
         "Bar_Contact_Nodes",
         *_write_id_list(bar_contact_nodes),
+        "/GRNOD/PART/8",
+        "Specimen_Bar_All_Nodes",
+        _fmt_i(1),
+        "/DAMP/1",
+        "QuasiStatic_Bar_Rayleigh_Damp",
+        f"{0.35:20.6f}{0.0:20.6f}{8:10d}{0:10d}{0:10d}{0:10d}",
         "/SURF/PART/EXT/1",
         "Jaws_Surface",
         _fmt_i(2) + _fmt_i(3),
@@ -577,8 +584,34 @@ def _build_cfrp_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     nx = max(4, int(ms.tow_grid[0]))
     nz = 24
     coh_t = min(0.08, 0.035 * T)
-    ply_t = (T - 3.0 * coh_t) / 4.0
-    layer_thick = [ply_t, coh_t, ply_t, coh_t, ply_t, coh_t, ply_t]
+    t_plies_total = T - 3.0 * coh_t
+    # Connect configured delam_stages stiffness_drop_frac directly to outer ply thickness shares
+    if len(fr.delam_stages) >= 2:
+        f1 = max(0.10, min(0.36, float(fr.delam_stages[0].stiffness_drop_frac)))
+        f4 = max(0.10, min(0.36, float(fr.delam_stages[1].stiffness_drop_frac)))
+        if f1 + f4 > 0.72:
+            scale = 0.72 / (f1 + f4)
+            f1 *= scale
+            f4 *= scale
+        f_core = 0.5 * (1.0 - f1 - f4)
+        ply_thicknesses = [f1 * t_plies_total, f_core * t_plies_total, f_core * t_plies_total, f4 * t_plies_total]
+    elif len(fr.delam_stages) == 1:
+        f1 = max(0.10, min(0.36, float(fr.delam_stages[0].stiffness_drop_frac)))
+        f_rem = (1.0 - f1) / 3.0
+        ply_thicknesses = [f1 * t_plies_total, f_rem * t_plies_total, f_rem * t_plies_total, f_rem * t_plies_total]
+    else:
+        eq = 0.25 * t_plies_total
+        ply_thicknesses = [eq, eq, eq, eq]
+
+    layer_thick = [
+        ply_thicknesses[0],
+        coh_t,
+        ply_thicknesses[1],
+        coh_t,
+        ply_thicknesses[2],
+        coh_t,
+        ply_thicknesses[3],
+    ]
     ys = [0.0]
     for dt in layer_thick:
         ys.append(ys[-1] + dt)
@@ -646,22 +679,22 @@ def _build_cfrp_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     if len(fr.delam_stages) >= 2:
         p0 = float(fr.delam_stages[0].trigger_progress)
         p1 = float(fr.delam_stages[1].trigger_progress)
-        e1 = max(0.68, min(0.82, 0.50 + 0.40 * p0)) * eps_base
-        e4 = max(e1 / eps_base + 0.08, min(0.92, 0.55 + 0.40 * p1)) * eps_base
+        e1 = max(0.55, min(0.76, 0.42 + 0.40 * p0)) * eps_base
+        e4 = max(e1 / eps_base + 0.14, min(0.92, 0.52 + 0.44 * p1)) * eps_base
         ply_fail_strains = [
             round(e1, 6),
-            round(0.98 * eps_base, 6),
-            round(1.08 * eps_base, 6),
+            round(1.06 * eps_base, 6),
+            round(1.16 * eps_base, 6),
             round(e4, 6),
         ]
     elif len(fr.delam_stages) == 1:
         p0 = float(fr.delam_stages[0].trigger_progress)
-        e1 = max(0.68, min(0.84, 0.50 + 0.40 * p0)) * eps_base
+        e1 = max(0.55, min(0.78, 0.42 + 0.40 * p0)) * eps_base
         ply_fail_strains = [
             round(e1, 6),
-            round(0.98 * eps_base, 6),
-            round(1.08 * eps_base, 6),
-            round(0.90 * eps_base, 6),
+            round(1.06 * eps_base, 6),
+            round(1.16 * eps_base, 6),
+            round(0.94 * eps_base, 6),
         ]
     else:
         ply_fail_strains = [round(s * eps_base, 6) for s in (0.94, 0.99, 1.04, 0.96)]
@@ -805,7 +838,7 @@ def _build_cfrp_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "u_max": u_max,
         "ply_fail_strains": ply_fail_strains,
         "coh_t_mm": round(coh_t, 4),
-        "ply_t_mm": round(ply_t, 4),
+        "ply_thicknesses_mm": [round(pt, 4) for pt in ply_thicknesses],
     }
     return starter, engine, meta
 
@@ -881,6 +914,7 @@ def parse_opencourant_slip_results(
     ie = np.array([float(r["INTERNAL ENERGY"]) for r in rows], dtype=np.float64)
     ke = np.array([float(r["KINETIC ENERGY"]) for r in rows], dtype=np.float64)
     fc = np.array([float(r["FRICTIONAL CONTACT ENERGY"]) for r in rows], dtype=np.float64)
+    ew = np.array([float(r.get("EXTERNAL WORK", 0.0)) for r in rows], dtype=np.float64)
 
     # Locate /TH/INTER/1 tangential Z impulse column (6th variable of Grip_Contact_Force: var 29)
     inter_cols = [c for c in cols if "Grip_Contact_Force" in c or "Grip_Specimen_StickSlip_Contact" in c]
@@ -904,6 +938,7 @@ def parse_opencourant_slip_results(
     ke_pull = ke[mask]
     ie_pull = ie[mask]
     fc_pull = fc[mask]
+    ew_pull = ew[mask]
     loads_raw[0] = 0.0
 
     # Identify exact complete pullout point (sustained zero contact force after slipping past ~75% embed)
@@ -915,6 +950,17 @@ def parse_opencourant_slip_results(
         if u_jaw[k] >= 0.75 * embed and float(np.max(loads_raw[k:])) <= zero_thresh:
             pullout_idx = k
             break
+
+    # Enforce quasi-static kinetic-energy ceiling over loaded slip states against total absorbed
+    # mechanical energy (elastic IE + frictional contact dissipation FC, bounded below by external work).
+    loaded_end = pullout_idx if (pullout_idx is not None and pullout_idx >= 2) else len(ke_pull)
+    e_mech_pull = np.maximum(ie_pull[:loaded_end] + fc_pull[:loaded_end], ew_pull[:loaded_end])
+    slip_energy_gate = validate_quasi_static_energy(
+        ke_pull[:loaded_end],
+        e_mech_pull,
+        max_ratio=spec.production.solver.max_ke_ie_ratio,
+        min_ie_floor_J=0.5,
+    )
 
     a0 = ms.area0_mm2
     E = ms.elastic_modulus_MPa
@@ -997,6 +1043,7 @@ def parse_opencourant_slip_results(
         "opencourant_digest": rt.get("actual_digest"),
         "opencourant_expected_digest": spec.production.solver.opencourant_digest,
         "peak_load_kN": round(float(np.max(loads)), 6),
+        "energy_gate": slip_energy_gate,
         "pullout_step_idx": pullout_idx,
         "pullout_disp_mm": round(pullout_disp_mm, 4) if pullout_disp_mm is not None else None,
         "max_crosshead_disp_mm": round(float(ch_disps[-1]), 6),
@@ -1135,12 +1182,34 @@ def parse_opencourant_cfrp_results(
     k_m = ac.machine_stiffness_kN_per_mm
     l_free_eff = effective_free_length_mm(ms.free_length_mm)
 
-    # Detect actual load drop plateaus inside [0 .. pre_end_raw] for telemetry
+    # Detect actual solved pre-collapse load-drop events inside [0 .. pre_end_raw] using
+    # local peak-to-trough unloading (>= 2.5% drop from established local peak, >= 8 raw steps apart)
+    # so both sharp 1-step drops and multi-step ply/cohesive unloadings are captured directly.
     delam_drop_steps: list[int] = []
-    for k in range(5, pre_end_raw):
-        if load_raw[k - 1] > 0.15 * peak_load and (load_raw[k - 1] - load_raw[k]) > 0.08 * peak_load:
-            if not delam_drop_steps or k - delam_drop_steps[-1] >= 4:
-                delam_drop_steps.append(k)
+    local_pk = 0.0
+    local_pk_idx = 0
+    in_drop = False
+    for k in range(4, peak_idx):
+        fk = float(load_raw[k])
+        if not in_drop:
+            if fk >= local_pk:
+                local_pk = fk
+                local_pk_idx = k
+            elif local_pk >= 0.15 * peak_load and (local_pk - fk) >= 0.025 * local_pk:
+                if not delam_drop_steps or (k - delam_drop_steps[-1]) >= 8:
+                    delam_drop_steps.append(local_pk_idx + 1)
+                in_drop = True
+                local_pk = fk
+                local_pk_idx = k
+        else:
+            if fk < local_pk:
+                local_pk = fk
+                local_pk_idx = k
+            elif fk > local_pk * 1.005:
+                # Reloading resumed after unloading trough
+                in_drop = False
+                local_pk = fk
+                local_pk_idx = k
 
     # Resample pre-rupture OpenCourant response onto n_pre=240 displacement samples
     n_pre = 240
@@ -1153,7 +1222,20 @@ def parse_opencourant_cfrp_results(
     if f_pre_grid[-1] < 0.15 * peak_load:
         f_pre_grid[-1] = float(load_raw[peak_idx])
 
-    delam_prog_indices = [round(st.trigger_progress * n_pre) for st in fr.delam_stages]
+    # Derive delamination indices directly from solved OpenCourant load-drop displacements (never fabricating
+    # extra stages when fewer solved drops occurred, and falling back to recipe triggers only if zero drops
+    # occurred before peak on synthetic monotonic inputs).
+    delam_prog_indices: list[int] = []
+    if fr.delam_stages:
+        if delam_drop_steps:
+            pre_grid_idx = np.arange(n_pre + 1, dtype=np.float64)
+            for k_raw in delam_drop_steps[: len(fr.delam_stages)]:
+                mapped_idx = int(round(float(np.interp(float(u_raw[k_raw]), u_pre_grid, pre_grid_idx))))
+                mapped_idx = max(2, min(n_pre - 2, mapped_idx))
+                if not delam_prog_indices or mapped_idx > delam_prog_indices[-1] + 2:
+                    delam_prog_indices.append(mapped_idx)
+        else:
+            delam_prog_indices = [max(2, min(n_pre - 2, round(st.trigger_progress * n_pre))) for st in fr.delam_stages]
 
     disps: list[float] = []
     loads: list[float] = []
@@ -1215,6 +1297,15 @@ def parse_opencourant_cfrp_results(
     tear_start_idx: int | None = None
     sep_idx: int | None = None
     if is_fractured and sep_raw_idx is not None:
+        # Derive exact surviving cross-sectional area fractions from the same deterministic tow_grid_partitions
+        # used by post_fracture/render so exported min_area_ratio & true_stress_MPa match visible surviving tows.
+        nx_t, ny_t = ms.tow_grid
+        raw_w, raw_t, snap_step = tow_grid_partitions(nx_t, ny_t, spec.seed, prog_steps)
+        tow_areas = np.array(
+            [float(raw_w[ix] * raw_t[iy]) for ix in range(nx_t) for iy in range(ny_t)],
+            dtype=np.float64,
+        )
+
         tear_start_idx = len(disps)
         last_ch = disps[-1]
         u_collapse_span = max(0.04, float(u_raw[sep_raw_idx]) - u_pre_end)
@@ -1224,8 +1315,7 @@ def parse_opencourant_cfrp_results(
             if df < prog_steps - 1:
                 u_probe = u_pre_end + frac_d * u_collapse_span
                 f_k = float(np.interp(u_probe, u_raw, load_raw))
-                # Ensure decaying non-zero surviving load during intermediate tearing frames
-                surv_frac = max(0.08, 1.0 - (df + 1) / prog_steps)
+                surv_frac = float(np.sum(tow_areas[snap_step > df]))
                 if f_k <= 0.05 * peak_load:
                     f_k = max(0.2, loads[n_pre] * surv_frac * 0.6)
                 eps_u = u_probe / max(1e-9, l_free_eff)

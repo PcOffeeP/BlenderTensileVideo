@@ -29,6 +29,7 @@ from pipeline.post_fracture import (
     evaluate_rigid_cfrp_tow_coords,
 )
 from pipeline.presets import list_presets, load_composition
+from pipeline.render.actors import compute_field_3d_checkup_indices
 from pipeline.render.mesh_ops import compute_post_fracture_gauge_z_mm, resolve_preserved_mp4_binding
 from pipeline.solvers import (
     SOLVER_REGISTRY,
@@ -61,6 +62,7 @@ from pipeline.spec import (
     validate_batch_diversity,
     validate_sample,
 )
+from pipeline.spec.geometry import tow_grid_partitions
 from pipeline.timeline import (
     load_curve_csv_rows,
     schedule_render_trajectory,
@@ -1121,3 +1123,177 @@ def test_opencourant_digest_verification_fail_closed_and_immutable_ref(
             validate_sample(unpinned)
         with pytest.raises(OpenCourantUnavailableError, match="pinned sha256 opencourant_digest"):
             OpenCourantSolver().solve(unpinned, tmp_path / f"unpinned_{empty_dig}", force_rerun=True)
+
+
+# ---------------------------------------------------------------------------
+# 6. Cloud Codex P2 Hardening Regression Guards (All 9 Findings)
+# ---------------------------------------------------------------------------
+
+
+def test_cloud_p2_bounds_stop_rules_and_fracture_plane_alignment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Covers intact preview bounds, slip first_event_s bounds, machine_stop_rule, and neck/site alignment."""
+    # (1) Intact 10s field_3d preview indices must stay strictly within [0, 299]
+    idx_intact = compute_field_3d_checkup_indices(total_frames=300, fps=30, final_separation_s=None)
+    assert len(idx_intact) == 4 and all(0 <= i < 300 for i in idx_intact) and idx_intact[-1] == 299
+
+    # (2) Intact slip first_event_s beyond duration_s must fail upfront in validate_sample
+    slip = load_composition("t1b_anom_unclamped_slip")
+    slip_oob = replace(
+        slip,
+        production=replace(slip.production, timeline=replace(slip.production.timeline, first_event_s=25.0)),
+    )
+    with pytest.raises(ValidationError, match="first_event_s"):
+        validate_sample(slip_oob)
+
+    # (3) Metal imperfection_center_z_mm misaligned with site_coord_mm must fail upfront
+    metal = load_composition("t1a_metal_ductile_fea")
+    misaligned = replace(
+        metal,
+        experiment=replace(
+            metal.experiment,
+            material_specimen=replace(metal.experiment.material_specimen, imperfection_center_z_mm=20.0),
+        ),
+    )
+    with pytest.raises(ValidationError, match="site_coord_mm"):
+        validate_sample(misaligned)
+
+    # (4) machine_stop_rule ('断后即停', '短续行自动停机', '全程不停') honored on field_3d
+    mesh = build_c3d8i_octant_mesh(metal)
+    rest_xyz = mesh["rest_xyz"]
+    n_nodes = rest_xyz.shape[0]
+    fea_dir = tmp_path / "fea"
+    fea_dir.mkdir(parents=True, exist_ok=True)
+    fake_frd = fea_dir / f"{metal.sample_id}.frd"
+    fake_dat = fea_dir / f"{metal.sample_id}.dat"
+
+    def make_fake_u(eps_z: float) -> np.ndarray:
+        u = np.zeros((n_nodes, 3), dtype=np.float64)
+        z = rest_xyz[:, 2]
+        neck = 1.0 + 1.8 * eps_z * np.exp(-0.5 * (z / 10.0) ** 2)
+        radial_shrink = 1.0 - (1.0 / np.sqrt(np.maximum(1.0, (1.0 + eps_z) * neck)))
+        u[:, 0] = -rest_xyz[:, 0] * radial_shrink
+        u[:, 1] = -rest_xyz[:, 1] * radial_shrink
+        u[:, 2] = (z - z[0]) * eps_z
+        return u
+
+    fake_steps = [(round(0.05 * k, 6), make_fake_u(0.032 * k)) for k in range(1, 21)]
+    fake_rf = {t: (3000.0 + 2500.0 * min(1.0, t * 2.0) - 800.0 * max(0.0, t - 0.5)) for t, _ in fake_steps}
+    monkeypatch.setattr("pipeline.solvers.calculix.CCX_BIN", Path("/bin/sh"))
+    monkeypatch.setattr(
+        "pipeline.solvers.calculix.subprocess.run",
+        lambda *a, **kw: (
+            fake_frd.write_text("m", encoding="utf-8"),
+            fake_dat.write_text("m", encoding="utf-8"),
+            type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})(),
+        )[-1],
+    )
+    monkeypatch.setattr("pipeline.solvers.calculix.parse_frd_displacements", lambda p, n: fake_steps)
+    monkeypatch.setattr("pipeline.solvers.calculix.parse_dat_rf_top", lambda p: fake_rf)
+    phys_m = CalculiXSolver().solve(metal, tmp_path)
+
+    metal_stop = replace(
+        metal,
+        experiment=replace(metal.experiment, failure_rule=replace(metal.experiment.failure_rule, machine_stop_rule="断后即停")),
+    )
+    phys_stop = replace(phys_m, experiment_sha256=experiment_physics_fingerprint(metal_stop.experiment))
+    pkg_stop = schedule_render_trajectory(metal_stop, phys_stop, tmp_path / "stop", plot_checkup=False)
+    rows_stop = load_curve_csv_rows(pkg_stop.csv_path)
+    f_sep = round(metal.production.timeline.final_separation_s * metal.production.timeline.fps)  # type: ignore[operator]
+    assert rows_stop[-1]["crosshead_disp_mm"] == pytest.approx(rows_stop[f_sep]["crosshead_disp_mm"], abs=1e-6)
+
+    metal_run = replace(
+        metal,
+        experiment=replace(metal.experiment, failure_rule=replace(metal.experiment.failure_rule, machine_stop_rule="全程不停")),
+    )
+    phys_run = replace(phys_m, experiment_sha256=experiment_physics_fingerprint(metal_run.experiment))
+    pkg_run = schedule_render_trajectory(metal_run, phys_run, tmp_path / "run", plot_checkup=False)
+    rows_run = load_curve_csv_rows(pkg_run.csv_path)
+    assert rows_run[-1]["crosshead_disp_mm"] > rows_run[f_sep + 30]["crosshead_disp_mm"] + 2.0
+
+
+def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(tmp_path: Path) -> None:
+    """Covers CFRP surviving area, stiffness_drop_frac deck linkage, solved delam mapping, first_event_s anchor, and slip energy gate."""
+    cfrp = load_composition("t1b_anom_cfrp_delam")
+
+    # (5) Changing stiffness_drop_frac must change generated OpenCourant laminate ply thicknesses & starter deck
+    s1, _, m1 = build_opencourant_rad_deck(cfrp)
+    st0 = replace(cfrp.experiment.failure_rule.delam_stages[0], stiffness_drop_frac=0.30)
+    cfrp_thick_outer = replace(
+        cfrp,
+        experiment=replace(
+            cfrp.experiment,
+            failure_rule=replace(
+                cfrp.experiment.failure_rule,
+                delam_stages=(st0, *cfrp.experiment.failure_rule.delam_stages[1:]),
+            ),
+        ),
+    )
+    s2, _, m2 = build_opencourant_rad_deck(cfrp_thick_outer)
+    assert m2["ply_thicknesses_mm"][0] > m1["ply_thicknesses_mm"][0] + 0.25
+    assert s1 != s2
+
+    # (6) Surviving area during intermediate CFRP rupture must match tow_grid_partitions() exactly
+    csv_path, vtk_paths = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, m1, high_ke=False)
+    phys = parse_opencourant_cfrp_results(csv_path, vtk_paths, cfrp, m1)
+    nx_t, ny_t = cfrp.experiment.material_specimen.tow_grid
+    raw_w, raw_t, snap_step = tow_grid_partitions(nx_t, ny_t, cfrp.seed, cfrp.experiment.failure_rule.progression_steps or 1)
+    tow_areas = np.array([float(raw_w[ix] * raw_t[iy]) for ix in range(nx_t) for iy in range(ny_t)], dtype=np.float64)
+    tear_idx = int(phys.summary["tear_start_step_idx"])
+    assert phys.local_neck_ratios[tear_idx] == pytest.approx(float(np.sum(tow_areas[snap_step > 0])), abs=1e-6)
+    assert phys.local_neck_ratios[tear_idx + 1] == pytest.approx(float(np.sum(tow_areas[snap_step > 1])), abs=1e-6)
+
+    # (7) Delamination indices derived from solved load drop (1 drop in synthetic CSV -> 1 solved stage, not 2 fabricated)
+    delam_steps = phys.field_arrays["delam_step_indices"].tolist()
+    assert len(delam_steps) == 1
+
+    # (8) Rescheduling CFRP with different first_event_s anchors delam_drop_frames[0] exactly onto first_event_s
+    spec_11s = replace(
+        cfrp,
+        production=replace(
+            cfrp.production,
+            timeline=replace(
+                cfrp.production.timeline,
+                duration_s=28.0,
+                load_start_s=1.4,
+                first_event_s=11.0,
+                final_separation_s=20.0,
+                post_observe_s=8.0,
+                fps=25,
+            ),
+        ),
+    )
+    pkg_11s = schedule_render_trajectory(spec_11s, phys, tmp_path / "cfrp_11s", plot_checkup=False)
+    assert pkg_11s.summary["delam_drop_frames"][0] == round(11.0 * 25)
+
+    spec_7s = replace(
+        spec_11s,
+        production=replace(spec_11s.production, timeline=replace(spec_11s.production.timeline, first_event_s=7.0)),
+    )
+    pkg_7s = schedule_render_trajectory(spec_7s, phys, tmp_path / "cfrp_7s", plot_checkup=False)
+    assert pkg_7s.summary["delam_drop_frames"][0] == round(7.0 * 25)
+
+    # (9) Unclamped slip parser enforces quasi-static energy ceiling & records energy_gate
+    slip = load_composition("t1b_anom_unclamped_slip")
+    _, _, s_meta = build_opencourant_rad_deck(slip)
+    slip_csv = tmp_path / "slip_ok.csv"
+    _write_synthetic_slip_th_csv(slip_csv, s_meta)
+    slip_phys = parse_opencourant_slip_results(slip_csv, slip, s_meta)
+    assert slip_phys.summary["energy_gate"]["ok"] is True
+
+    # Inject high kinetic energy into loaded slip states -> must raise QuasiStaticEnergyViolation
+    slip_bad_csv = tmp_path / "slip_bad_ke.csv"
+    with slip_csv.open("r", encoding="utf-8", newline="") as fin:
+        reader = csv.DictReader(fin)
+        fnames = list(reader.fieldnames or [])
+        s_rows = list(reader)
+    for r in s_rows:
+        if float(r["time"]) >= float(s_meta["t_clamp"]) + 2.0:
+            r["KINETIC ENERGY"] = str(round(0.25 * max(1.0, float(r["EXTERNAL WORK"])), 6))
+    with slip_bad_csv.open("w", encoding="utf-8", newline="") as fout:
+        writer = csv.DictWriter(fout, fieldnames=fnames)
+        writer.writeheader()
+        writer.writerows(s_rows)
+    with pytest.raises(QuasiStaticEnergyViolation, match="quasi-static violation"):
+        parse_opencourant_slip_results(slip_bad_csv, slip, s_meta)

@@ -41,6 +41,17 @@ from .mesh_ops import (
 ActorSetupResult = tuple[Callable[[int], None], list[int], dict[str, Any]]
 
 
+def compute_field_3d_checkup_indices(total_frames: int, fps: int, final_separation_s: float | None) -> list[int]:
+    """Compute bounded visual checkup frame indices for both fractured and intact field_3d trajectories."""
+    max_f = max(0, int(total_frames) - 1)
+    if final_separation_s is None:
+        raw_indices = [0, round(0.40 * max_f), round(0.75 * max_f), max_f]
+    else:
+        f_sep = round(final_separation_s * fps)
+        raw_indices = [0, round(0.51 * max_f), f_sep - 1, f_sep + 30]
+    return [max(0, min(max_f, idx)) for idx in raw_indices]
+
+
 def setup_field_3d_actor(
     scene,
     spec: SampleSpec,
@@ -65,7 +76,9 @@ def setup_field_3d_actor(
     half_l = 0.5 * ms.free_length_mm
     embed = ac.embed_length_mm
     w_mm, t_mm = ms.width_mm, ms.thickness_mm or ms.width_mm
-    z_site = fr.site_coord_mm
+    solved_neck_z = pkg.populated_spec.measured_deformation.neck_center_z_mm
+    raw_z_site = float(solved_neck_z) if solved_neck_z is not None else float(fr.site_coord_mm)
+    z_site = max(-half_l + 9.0, min(half_l - 9.0, raw_z_site))
 
     z_full = np.concatenate([
         np.linspace(-half_l - embed, -half_l, 5)[:-1],
@@ -182,8 +195,7 @@ def setup_field_3d_actor(
             g_high.location.z = gz1_mm * MM_TO_BU
 
     tl = spec.production.timeline
-    f_sep = round((tl.final_separation_s or 14.5) * tl.fps)
-    checkup_indices = [0, round(0.51 * spec.total_frames), max(0, f_sep - 1), min(spec.total_frames - 1, f_sep + 30)]
+    checkup_indices = compute_field_3d_checkup_indices(spec.total_frames, tl.fps, tl.final_separation_s)
     return set_frame, checkup_indices, {}
 
 
@@ -239,7 +251,9 @@ def setup_rigid_slide_actor(
         g_high.location.z = float(z_marks[1]) * MM_TO_BU
         scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
 
-    checkup_indices = [0, round(0.40 * spec.total_frames), max(0, pull_f - 25), min(spec.total_frames - 1, pull_f + 45)]
+    max_f = max(0, spec.total_frames - 1)
+    raw_indices = [0, round(0.40 * max_f), pull_f - 25, pull_f + 45]
+    checkup_indices = [max(0, min(max_f, idx)) for idx in raw_indices]
     return set_frame, checkup_indices, {"pullout_frame": pull_f_raw if pull_f_raw >= 0 else None}
 
 
@@ -413,11 +427,13 @@ def setup_multi_tow_rigid_actor(
 
         pose_baked_shards(shard_objs, baked_matrices, burst_plan.shards, i)
 
-    d2_f = delam_drop_frames[-1] if delam_drop_frames else round(0.6 * spec.total_frames)
+    max_f = max(0, spec.total_frames - 1)
+    d2_f = delam_drop_frames[-1] if delam_drop_frames else round(0.6 * max_f)
     if sep_f is None:
-        checkup_indices = [0, round(0.35 * spec.total_frames), round(0.70 * spec.total_frames), spec.total_frames - 1]
+        raw_indices = [0, round(0.35 * max_f), round(0.70 * max_f), max_f]
     else:
-        checkup_indices = [0, min(sep_f - 4, d2_f + 12), sep_f, min(spec.total_frames - 1, sep_f + 28)]
+        raw_indices = [0, min(sep_f - 4, d2_f + 12), sep_f, sep_f + 28]
+    checkup_indices = [max(0, min(max_f, idx)) for idx in raw_indices]
     return set_frame, checkup_indices, {"bullet_telemetry": bullet_telemetry, "bristle_audit": bristle_audit}
 
 

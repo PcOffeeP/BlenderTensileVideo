@@ -294,6 +294,11 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
                 f"Quantized fracture timeline frames cannot represent distinct load_start (F{f_start_q}), "
                 f"first_event (F{f_event_q}), final loaded frame (F{f_frac_q - 1}), and separation (F{f_frac_q}) at fps={tl.fps}",
             )
+            _check(
+                abs(fr.site_coord_mm - ms.imperfection_center_z_mm) <= 2.0,
+                f"field_3d fracture site_coord_mm ({fr.site_coord_mm}) must stay aligned within 2.0mm of "
+                f"imperfection_center_z_mm ({ms.imperfection_center_z_mm}) so solved neck matches rendered split",
+            )
         if ms.material_family == "复材" and fr.progression_steps > 1:
             n_tows_total = ms.tow_grid[0] * ms.tow_grid[1]
             _check(
@@ -302,15 +307,26 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             )
         tear_onset_s = tl.final_separation_s - (fr.progression_steps - 1) / tl.fps
         _check(tear_onset_s > tl.load_start_s + 0.1, "progression_steps begins before or too close to load_start_s")
-        _check(
-            tl.final_separation_s + tl.coasting_duration_s <= tl.duration_s - 0.2,
-            "Post-fracture coasting exceeds video duration_s",
-        )
+        if fr.machine_stop_rule == "短续行自动停机":
+            _check(
+                tl.final_separation_s + tl.coasting_duration_s <= tl.duration_s - 0.2,
+                "Post-fracture coasting exceeds video duration_s",
+            )
     elif fr.outcome == "未呈现破坏":
         _check(
             tl.final_separation_s is None and fr.progression_steps is None and fr.free_shard_count == 0,
             "Intact specimen cannot have G4, E8, or free_shard_count > 0",
         )
+        if is_slip_driver or tl.first_event_s is not None:
+            eff_first_s = tl.first_event_s if tl.first_event_s is not None else max(tl.load_start_s + 0.5, 2.6)
+            f_start_q = round(tl.load_start_s * tl.fps)
+            f_event_q = round(eff_first_s * tl.fps)
+            total_f = spec.total_frames
+            _check(
+                tl.load_start_s < eff_first_s < tl.duration_s - 0.2 and f_start_q < f_event_q < total_f - 1,
+                f"Intact/slip first_event_s={eff_first_s} (F{f_event_q}) must lie strictly between "
+                f"load_start_s={tl.load_start_s} (F{f_start_q}) and video end (F{total_f - 1})",
+            )
     else:
         raise ValidationError(
             f"Outcome {fr.outcome!r} (partial crack bridge) is scheduled for Milestone 2 and not yet active"

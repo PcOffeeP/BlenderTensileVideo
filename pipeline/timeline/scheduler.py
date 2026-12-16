@@ -119,6 +119,21 @@ def load_render_trajectory(out_dir: Path, sample_id: str) -> RenderTrajectory:
     )
 
 
+def _post_fracture_coast_mm(
+    fr: Any,
+    tl: Any,
+    post_s: float,
+    pre_rate_mm_s: float,
+) -> float:
+    """Honor FailureRuleSpec.machine_stop_rule consistently across field_3d and multi_tow_rigid drivers."""
+    if fr.machine_stop_rule == "断后即停":
+        return 0.0
+    if fr.machine_stop_rule == "全程不停":
+        return max(0.2, pre_rate_mm_s) * max(0.0, post_s)
+    # Default: 短续行自动停机
+    return float(fr.coasting_disp_mm) * smoothstep(0.0, max(0.01, float(tl.coasting_duration_s)), max(0.0, post_s))
+
+
 def _schedule_field_3d(
     spec: SampleSpec,
     phys: PhysicalTrajectory,
@@ -251,7 +266,8 @@ def _schedule_field_3d(
             )
         else:
             post_s = (i - f_frac) / fps
-            coast = fr.coasting_disp_mm * smoothstep(0.0, max(0.01, tl.coasting_duration_s), post_s)
+            pre_rate_mm_s = end_disp / max(1e-3, f_load_span / fps)
+            coast = _post_fracture_coast_mm(fr, tl, post_s, pre_rate_mm_s)
             frame_fea_s[i] = -1.0
             frame_coast_mm[i] = coast
             rows.append(
@@ -420,30 +436,52 @@ def _schedule_multi_tow_rigid(
     step_rupt = phys.field_arrays["step_rupture_step"]
     step_sep = phys.field_arrays["step_fully_separated"]
 
-    # Map dimensionless delamination trigger_progress -> concrete video frames with >= 3 frame separation
+    # Map solved delamination indices onto video frames while honoring tl.first_event_s anchor
     pre_load_frames = max(1, (f_tear_start - 1) - f_start)
+    raw_delam_steps = [int(x) for x in phys.field_arrays.get("delam_step_indices", np.array([], dtype=np.int64)).tolist()]
+    delam_steps = [max(1, min(n_pre - 1, s)) for s in raw_delam_steps if 0 < s < n_pre]
     delam_drop_frames: list[int] = []
-    if fr.delam_stages:
-        min_f = f_start + max(4, round(0.055 * pre_load_frames))
-        max_f = f_tear_start - 4
-        if min_f + 3 * (len(fr.delam_stages) - 1) > max_f:
-            raise ValueError(
-                f"Timeline pre-tear span ({pre_load_frames} frames) too short for {len(fr.delam_stages)} "
-                f"delamination stages with >=3-frame spacing"
+    f_anchor: int | None = None
+    s_anchor: int | None = None
+
+    if delam_steps and tl.first_event_s is not None:
+        cand_f = round(tl.first_event_s * fps)
+        if not (f_start < cand_f < f_tear_start - 1):
+            raise ValidationError(
+                f"Cannot anchor CFRP first_event_s={tl.first_event_s} (F{cand_f}) between load_start (F{f_start}) "
+                f"and pre-tear frame (F{f_tear_start - 1}) at fps={fps}."
             )
-        raw_f = [f_start + round(st.trigger_progress * pre_load_frames) for st in fr.delam_stages]
-        proj = [0] * len(raw_f)
-        proj[0] = max(min_f, raw_f[0])
-        for k in range(1, len(raw_f)):
-            proj[k] = max(proj[k - 1] + 3, raw_f[k])
-        proj[-1] = min(max_f, proj[-1])
-        for k in range(len(raw_f) - 2, -1, -1):
-            proj[k] = min(proj[k], proj[k + 1] - 3)
-        delam_drop_frames = proj
+        f_anchor = cand_f
+        s_anchor = delam_steps[0]
+        mapped = [f_anchor]
+        for s_k in delam_steps[1:]:
+            if n_pre > s_anchor:
+                frac = (s_k - s_anchor) / max(1, n_pre - s_anchor)
+                f_k = f_anchor + round(frac * ((f_tear_start - 1) - f_anchor))
+            else:
+                f_k = f_anchor + 3
+            mapped.append(f_k)
+        # Enforce >= 3 frame separation within [f_anchor .. f_tear_start - 2] while preserving f_anchor exactly
+        if len(mapped) > 1:
+            max_f = f_tear_start - 2
+            for k in range(1, len(mapped)):
+                mapped[k] = max(mapped[k - 1] + 3, min(max_f, mapped[k]))
+            for k in range(len(mapped) - 2, 0, -1):
+                mapped[k] = min(mapped[k], mapped[k + 1] - 3)
+        delam_drop_frames = mapped
+    elif delam_steps:
+        mapped = [f_start + round((s_k / max(1, n_pre)) * pre_load_frames) for s_k in delam_steps]
+        min_f = f_start + 2
+        max_f = f_tear_start - 2
+        mapped[0] = max(min_f, min(max_f, mapped[0]))
+        for k in range(1, len(mapped)):
+            mapped[k] = max(mapped[k - 1] + 3, min(max_f, mapped[k]))
+        delam_drop_frames = mapped
 
     pre_idx = np.arange(n_pre + 1, dtype=np.float64)
     a0 = ms.area0_mm2
     sep_base_disp = float(phys.disps_mm[phys.separation_idx]) if phys.separation_idx is not None else float(phys.disps_mm[-1])
+    pre_rate_mm_s = sep_base_disp / max(1e-3, pre_load_frames / fps)
 
     frame_ch = np.zeros(total_frames, dtype=np.float64)
     frame_eps = np.zeros(total_frames, dtype=np.float64)
@@ -475,8 +513,16 @@ def _schedule_multi_tow_rigid(
             continue
 
         if i < f_tear_start:
-            p = (i - f_start) / pre_load_frames
-            s_val = p * n_pre
+            if f_anchor is not None and s_anchor is not None:
+                if i <= f_anchor:
+                    p = (i - f_start) / max(1, f_anchor - f_start)
+                    s_val = p * s_anchor
+                else:
+                    p = (i - f_anchor) / max(1, (f_tear_start - 1) - f_anchor)
+                    s_val = s_anchor + p * (n_pre - s_anchor)
+            else:
+                p = (i - f_start) / pre_load_frames
+                s_val = p * n_pre
             near = min(n_pre, max(0, round(s_val)))
             ch_mm = float(np.interp(s_val, pre_idx, phys.disps_mm[: n_pre + 1]))
             load_kN = float(np.interp(s_val, pre_idx, phys.loads_kN[: n_pre + 1]))
@@ -557,7 +603,7 @@ def _schedule_multi_tow_rigid(
         else:
             assert f_sep is not None
             post_s = max(0, i - f_sep) / fps
-            coast = fr.coasting_disp_mm * smoothstep(0.0, max(0.01, tl.coasting_duration_s), post_s)
+            coast = _post_fracture_coast_mm(fr, tl, post_s, pre_rate_mm_s)
             ch_mm = sep_base_disp + coast
 
             frame_ch[i] = ch_mm
