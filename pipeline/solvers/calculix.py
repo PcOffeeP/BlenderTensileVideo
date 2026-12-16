@@ -595,6 +595,6 @@ class CalculiXSolver:
             measured_deformation=measured,
             field_arrays=field_arrays,
             summary=summary,
-            solver_config=asdict(sv),
+            solver_config={**asdict(sv), "sample_seed": int(spec.seed)},
         )
         return save_physical_trajectory(traj, out_dir)

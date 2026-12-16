@@ -617,7 +617,15 @@ def test_mesh_helpers_and_offline_cli(tmp_path: Path, capsys: pytest.CaptureFixt
 
 def test_cfrp_pre_fracture_single_ke_spike_cannot_bypass_gate(tmp_path: Path) -> None:
     """BLOCK #1: A single pre-fracture KE/IE=12% spike before any load drop must fail the 5% gate."""
-    spec = load_composition("t1b_anom_cfrp_delam")
+    base_cfrp = load_composition("t1b_anom_cfrp_delam")
+    # Monotonic pre-peak curve has zero pre-peak delamination drops -> match delam_stages=()
+    spec = replace(
+        base_cfrp,
+        experiment=replace(
+            base_cfrp.experiment,
+            failure_rule=replace(base_cfrp.experiment.failure_rule, delam_stages=(), delam_opening_style="none"),
+        ),
+    )
     _, _, meta = build_opencourant_rad_deck(spec)
     t_end = float(meta["t_end"])
     t_ramp = float(meta["t_ramp"])
@@ -1244,11 +1252,39 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     assert phys.local_neck_ratios[tear_idx] == pytest.approx(float(np.sum(tow_areas[snap_step > 0])), abs=1e-6)
     assert phys.local_neck_ratios[tear_idx + 1] == pytest.approx(float(np.sum(tow_areas[snap_step > 1])), abs=1e-6)
 
-    # (7) Delamination indices derived from solved load drop (1 drop in synthetic CSV -> 1 solved stage, not 2 fabricated)
+    # (7) Delamination indices derived strictly from solved load drops (never fabricating extra stages):
+    #     - 1 drop in synthetic CSV -> 1 solved stage AND frame_active_delam_stage never exceeds 1 even at tear/post frames
     delam_steps = phys.field_arrays["delam_step_indices"].tolist()
     assert len(delam_steps) == 1
 
-    # (8) Rescheduling CFRP with different first_event_s anchors delam_drop_frames[0] exactly onto first_event_s
+    # (7b) Zero solved pre-peak drops with configured delam_stages MUST fail loudly (never fabricate triggers)
+    t_end, t_ramp, u_max = float(m1["t_end"]), float(m1["t_ramp"]), float(m1["u_max"])
+    n_mono = 200
+    t_m = np.linspace(0.0, t_end, n_mono)
+    v_m = u_max / (t_end - 0.5 * t_ramp)
+    u_m = np.where(t_m <= t_ramp, 0.5 * v_m * t_m * t_m / t_ramp, v_m * (t_m - 0.5 * t_ramp))
+    f_m = np.where(u_m <= 1.0, 28.0 * u_m, 0.0)
+    ie_m = np.where(u_m <= 1.0, np.maximum(0.5 * f_m * u_m, 0.0), 14.0)
+    ke_m = np.where(u_m <= 1.0, 0.001 * ie_m, 2.5)
+    ew_m = np.cumsum(f_m * np.gradient(u_m))
+    mono_csv = tmp_path / "mono_no_drop.csv"
+    with mono_csv.open("w", encoding="utf-8", newline="") as fp:
+        w = csv.DictWriter(fp, fieldnames=["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+        w.writeheader()
+        for k in range(n_mono):
+            w.writerow(
+                {
+                    "time": round(float(t_m[k]), 6),
+                    "INTERNAL ENERGY": round(float(ie_m[k]), 6),
+                    "KINETIC ENERGY": round(float(ke_m[k]), 6),
+                    "EXTERNAL WORK": round(float(ew_m[k]), 6),
+                }
+            )
+    with pytest.raises(ValueError, match="zero pre-peak delamination load drops"):
+        parse_opencourant_cfrp_results(mono_csv, vtk_paths, cfrp, m1)
+
+    # (8) Rescheduling CFRP with different first_event_s anchors delam_drop_frames[0] exactly onto first_event_s,
+    #     and activated stage count across all frames never exceeds solved drop count (1)
     spec_11s = replace(
         cfrp,
         production=replace(
@@ -1266,6 +1302,47 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     )
     pkg_11s = schedule_render_trajectory(spec_11s, phys, tmp_path / "cfrp_11s", plot_checkup=False)
     assert pkg_11s.summary["delam_drop_frames"][0] == round(11.0 * 25)
+    npz_11s = np.load(pkg_11s.npz_path, allow_pickle=False)
+    assert int(np.max(npz_11s["frame_active_delam_stage"])) == 1
+
+    # (8b) Changing spec.seed on solved CFRP trajectory MUST be rejected (prevents tow_grid_partitions mismatch)
+    cfrp_diff_seed = replace(cfrp, seed=cfrp.seed + 1)
+    with pytest.raises(ValidationError, match="sample_seed"):
+        schedule_render_trajectory(cfrp_diff_seed, phys, tmp_path / "cfrp_diff_seed", plot_checkup=False)
+
+    # (8c) Two-stage CFRP: first_event_s just fitting before tear onset (F406 -> [406, 409] < F411) passes,
+    #      while 1 frame later (F407 -> would require F410 > F409) fails loudly!
+    phys_2drop = replace(phys, field_arrays={**phys.field_arrays, "delam_step_indices": np.array([120, 180], dtype=np.int64)})
+    cfrp_fit = replace(
+        cfrp,
+        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=406 / 30.0)),
+    )
+    pkg_fit = schedule_render_trajectory(cfrp_fit, phys_2drop, tmp_path / "cfrp_2drop_fit", plot_checkup=False)
+    assert pkg_fit.summary["delam_drop_frames"] == [406, 409]
+    assert pkg_fit.summary["delam_drop_frames"][-1] < pkg_fit.summary["tear_start_frame"]
+
+    cfrp_tight = replace(
+        cfrp,
+        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=407 / 30.0)),
+    )
+    with pytest.raises(ValidationError, match="Cannot schedule 2 CFRP delamination"):
+        schedule_render_trajectory(cfrp_tight, phys_2drop, tmp_path / "cfrp_2drop_tight", plot_checkup=False)
+
+    # (5b) Out-of-range stiffness_drop_frac (<0.10 or >0.36) rejected upfront in validate_sample (no silent clipping)
+    for bad_drop in (0.03, 0.08, 0.41):
+        bad_st = replace(cfrp.experiment.failure_rule.delam_stages[0], stiffness_drop_frac=bad_drop)
+        bad_cfrp = replace(
+            cfrp,
+            experiment=replace(
+                cfrp.experiment,
+                failure_rule=replace(
+                    cfrp.experiment.failure_rule,
+                    delam_stages=(bad_st, *cfrp.experiment.failure_rule.delam_stages[1:]),
+                ),
+            ),
+        )
+        with pytest.raises(ValidationError, match="stiffness_drop_frac"):
+            validate_sample(bad_cfrp)
 
     spec_7s = replace(
         spec_11s,
@@ -1274,7 +1351,7 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     pkg_7s = schedule_render_trajectory(spec_7s, phys, tmp_path / "cfrp_7s", plot_checkup=False)
     assert pkg_7s.summary["delam_drop_frames"][0] == round(7.0 * 25)
 
-    # (9) Unclamped slip parser enforces quasi-static energy ceiling & records energy_gate
+    # (9) Unclamped slip parser enforces strict KE/IE ceiling directly on INTERNAL ENERGY (cannot be masked by huge EXTERNAL WORK)
     slip = load_composition("t1b_anom_unclamped_slip")
     _, _, s_meta = build_opencourant_rad_deck(slip)
     slip_csv = tmp_path / "slip_ok.csv"
@@ -1282,15 +1359,18 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     slip_phys = parse_opencourant_slip_results(slip_csv, slip, s_meta)
     assert slip_phys.summary["energy_gate"]["ok"] is True
 
-    # Inject high kinetic energy into loaded slip states -> must raise QuasiStaticEnergyViolation
-    slip_bad_csv = tmp_path / "slip_bad_ke.csv"
+    # Fixed IE=1.0 J, huge EXTERNAL WORK=500 J, KE=0.12 J (KE/IE=12% > 5%, even though KE/EW=0.024%) -> MUST FAIL!
+    slip_bad_csv = tmp_path / "slip_bad_ke_ie.csv"
     with slip_csv.open("r", encoding="utf-8", newline="") as fin:
         reader = csv.DictReader(fin)
         fnames = list(reader.fieldnames or [])
         s_rows = list(reader)
     for r in s_rows:
         if float(r["time"]) >= float(s_meta["t_clamp"]) + 2.0:
-            r["KINETIC ENERGY"] = str(round(0.25 * max(1.0, float(r["EXTERNAL WORK"])), 6))
+            r["INTERNAL ENERGY"] = "1.0"
+            r["EXTERNAL WORK"] = "500.0"
+            r["FRICTIONAL CONTACT ENERGY"] = "499.0"
+            r["KINETIC ENERGY"] = "0.12"
     with slip_bad_csv.open("w", encoding="utf-8", newline="") as fout:
         writer = csv.DictWriter(fout, fieldnames=fnames)
         writer.writeheader()

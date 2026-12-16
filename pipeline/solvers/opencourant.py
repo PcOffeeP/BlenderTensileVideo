@@ -279,7 +279,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     z_jaw_top = z_bar_top + 2.0
 
     nx, ny = 4, 2
-    nz_free, nz_embed = 24, 8
+    nz_free, nz_embed = 24, 16
     nz = nz_free + nz_embed
     xs = np.linspace(-0.5 * W, 0.5 * W, nx + 1)
     ys = np.linspace(-0.5 * T, 0.5 * T, ny + 1)
@@ -330,7 +330,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                 )
                 eid += 1
 
-    jaw_nx, jaw_nz = 4, 8
+    jaw_nx, jaw_nz = 4, 16
     j_xs = np.linspace(-0.5 * W - 2.0, 0.5 * W + 2.0, jaw_nx + 1)
     j_zs = np.linspace(z_jaw_bot, z_jaw_top, jaw_nz + 1)
     jaw_thick = 3.0
@@ -385,7 +385,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     mu_s = 0.50
     mu_d = max(0.06, min(mu_s * 0.85, mu_s * float(ac.kinetic_friction_ratio)))
     stfac = max(2.0, min(40.0, 4.0 * (f_static_target / 0.58) * (18.0 / max(8.0, embed))))
-    pinch_mm = 0.10
+    pinch_mm = 0.16
 
     t_clamp = 6.0
     u_pull = round(embed + max(6.0, 0.375 * embed), 3)
@@ -475,19 +475,19 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         _fmt_i(1),
         "/DAMP/1",
         "QuasiStatic_Bar_Rayleigh_Damp",
-        f"{0.35:20.6f}{0.0:20.6f}{8:10d}{0:10d}{0:10d}{0:10d}",
+        f"{400.0:20.6f}{2.0e-4:20.6f}{8:10d}{0:10d}{0:10d}{0:10d}",
         "/SURF/PART/EXT/1",
         "Jaws_Surface",
         _fmt_i(2) + _fmt_i(3),
         "/RBODY/1",
         "Front_Jaw_RBody",
-        f"{front_master:10d}{0:10d}{0:10d}{0:10d}{0.2:20.6f}{2:10d}{0:10d}{1:10d}{0:10d}",
+        f"{front_master:10d}{0:10d}{0:10d}{0:10d}{0.002:20.6f}{2:10d}{0:10d}{1:10d}{0:10d}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0:10d}{0:10d}{0:10d}",
         "/RBODY/2",
         "Back_Jaw_RBody",
-        f"{back_master:10d}{0:10d}{0:10d}{0:10d}{0.2:20.6f}{3:10d}{0:10d}{1:10d}{0:10d}",
+        f"{back_master:10d}{0:10d}{0:10d}{0:10d}{0.002:20.6f}{3:10d}{0:10d}{1:10d}{0:10d}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0:10d}{0:10d}{0:10d}",
@@ -515,7 +515,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}{'':20s}{0:10d}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0:10d}{0:10d}",
         f"{stfac:20.6f}{mu_s:20.6f}{0.20:20.6f}{0.0:20.6f}{0.0:20.6f}",
-        f"{'':7s}000{'':20s}{6:10d}{0.10:20.6f}{0.10:20.6f}{0.0:20.6f}",
+        f"{'':7s}000{'':20s}{6:10d}{0.30:20.6f}{0.30:20.6f}{0.0:20.6f}",
         f"{4:10d}{1:10d}{0.10:20.6f}{1:10d}{0:10d}{0:10d}{0.0:20.6f}{0:10d}",
         f"{mu_d:20.6f}{8.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0.0:20.6f}",
@@ -540,9 +540,9 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "/TFILE/4",
         f"{t_end / 330.0:20.6f}",
         "/DT/NODA/CST/0",
-        f"{0.90:20.6f}{2.0e-3:20.6f}",
+        f"{0.90:20.6f}{3.5e-4:20.6f}",
         "/DT/INTER/CST/0",
-        f"{0.90:20.6f}{5.0e-4:20.6f}",
+        f"{0.90:20.6f}{2.5e-4:20.6f}",
         "/PRINT/-500",
         "/END",
     ]
@@ -586,17 +586,14 @@ def _build_cfrp_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     coh_t = min(0.08, 0.035 * T)
     t_plies_total = T - 3.0 * coh_t
     # Connect configured delam_stages stiffness_drop_frac directly to outer ply thickness shares
+    # (validator enforces 0.10 <= stiffness_drop_frac <= 0.36 and sum < 0.70 -> zero silent clipping).
     if len(fr.delam_stages) >= 2:
-        f1 = max(0.10, min(0.36, float(fr.delam_stages[0].stiffness_drop_frac)))
-        f4 = max(0.10, min(0.36, float(fr.delam_stages[1].stiffness_drop_frac)))
-        if f1 + f4 > 0.72:
-            scale = 0.72 / (f1 + f4)
-            f1 *= scale
-            f4 *= scale
+        f1 = float(fr.delam_stages[0].stiffness_drop_frac)
+        f4 = float(fr.delam_stages[1].stiffness_drop_frac)
         f_core = 0.5 * (1.0 - f1 - f4)
         ply_thicknesses = [f1 * t_plies_total, f_core * t_plies_total, f_core * t_plies_total, f4 * t_plies_total]
     elif len(fr.delam_stages) == 1:
-        f1 = max(0.10, min(0.36, float(fr.delam_stages[0].stiffness_drop_frac)))
+        f1 = float(fr.delam_stages[0].stiffness_drop_frac)
         f_rem = (1.0 - f1) / 3.0
         ply_thicknesses = [f1 * t_plies_total, f_rem * t_plies_total, f_rem * t_plies_total, f_rem * t_plies_total]
     else:
@@ -951,15 +948,14 @@ def parse_opencourant_slip_results(
             pullout_idx = k
             break
 
-    # Enforce quasi-static kinetic-energy ceiling over loaded slip states against total absorbed
-    # mechanical energy (elastic IE + frictional contact dissipation FC, bounded below by external work).
+    # Enforce strict quasi-static KE / IE ceiling directly against internal energy over loaded slip states
+    # (never substituting external work or frictional dissipation for internal energy).
     loaded_end = pullout_idx if (pullout_idx is not None and pullout_idx >= 2) else len(ke_pull)
-    e_mech_pull = np.maximum(ie_pull[:loaded_end] + fc_pull[:loaded_end], ew_pull[:loaded_end])
     slip_energy_gate = validate_quasi_static_energy(
         ke_pull[:loaded_end],
-        e_mech_pull,
+        ie_pull[:loaded_end],
         max_ratio=spec.production.solver.max_ke_ie_ratio,
-        min_ie_floor_J=0.5,
+        min_ie_floor_J=0.05,
     )
 
     a0 = ms.area0_mm2
@@ -1081,7 +1077,7 @@ def parse_opencourant_slip_results(
             "frictional_energy_J": fc_pull,
         },
         summary=summary,
-        solver_config=asdict(spec.production.solver),
+        solver_config={**asdict(spec.production.solver), "sample_seed": int(spec.seed)},
     )
 
 
@@ -1222,20 +1218,21 @@ def parse_opencourant_cfrp_results(
     if f_pre_grid[-1] < 0.15 * peak_load:
         f_pre_grid[-1] = float(load_raw[peak_idx])
 
-    # Derive delamination indices directly from solved OpenCourant load-drop displacements (never fabricating
-    # extra stages when fewer solved drops occurred, and falling back to recipe triggers only if zero drops
-    # occurred before peak on synthetic monotonic inputs).
+    # Derive delamination indices strictly from solved OpenCourant pre-peak load drops.
+    # Never fabricate synthetic delamination events when the solver produced zero drops!
     delam_prog_indices: list[int] = []
     if fr.delam_stages:
-        if delam_drop_steps:
-            pre_grid_idx = np.arange(n_pre + 1, dtype=np.float64)
-            for k_raw in delam_drop_steps[: len(fr.delam_stages)]:
-                mapped_idx = int(round(float(np.interp(float(u_raw[k_raw]), u_pre_grid, pre_grid_idx))))
-                mapped_idx = max(2, min(n_pre - 2, mapped_idx))
-                if not delam_prog_indices or mapped_idx > delam_prog_indices[-1] + 2:
-                    delam_prog_indices.append(mapped_idx)
-        else:
-            delam_prog_indices = [max(2, min(n_pre - 2, round(st.trigger_progress * n_pre))) for st in fr.delam_stages]
+        if not delam_drop_steps:
+            raise ValueError(
+                f"OpenCourant CFRP solve produced zero pre-peak delamination load drops for {spec.sample_id!r}, "
+                f"contradicting configured delam_stages ({len(fr.delam_stages)} stages)."
+            )
+        pre_grid_idx = np.arange(n_pre + 1, dtype=np.float64)
+        for k_raw in delam_drop_steps[: len(fr.delam_stages)]:
+            mapped_idx = int(round(float(np.interp(float(u_raw[k_raw]), u_pre_grid, pre_grid_idx))))
+            mapped_idx = max(2, min(n_pre - 2, mapped_idx))
+            if not delam_prog_indices or mapped_idx > delam_prog_indices[-1] + 2:
+                delam_prog_indices.append(mapped_idx)
 
     disps: list[float] = []
     loads: list[float] = []
@@ -1337,8 +1334,8 @@ def parse_opencourant_cfrp_results(
                 true_stresses.append(s_true)
                 regimes.append("fracture")
                 eps_unis.append(eps_u)
-                active_delam.append(len(fr.delam_stages))
-                wedge_open.append(1.0)
+                active_delam.append(len(delam_prog_indices))
+                wedge_open.append(1.0 if delam_prog_indices else 0.0)
                 rupture_step.append(df)
                 fully_sep.append(0)
             else:
@@ -1354,8 +1351,8 @@ def parse_opencourant_cfrp_results(
                 true_stresses.append(0.0)
                 regimes.append("fracture")
                 eps_unis.append(0.0)
-                active_delam.append(len(fr.delam_stages))
-                wedge_open.append(1.0)
+                active_delam.append(len(delam_prog_indices))
+                wedge_open.append(1.0 if delam_prog_indices else 0.0)
                 rupture_step.append(prog_steps - 1)
                 fully_sep.append(1)
 
@@ -1428,7 +1425,7 @@ def parse_opencourant_cfrp_results(
             "raw_internal_energy_J": ie,
         },
         summary=summary,
-        solver_config=asdict(sv),
+        solver_config={**asdict(sv), "sample_seed": int(spec.seed)},
     )
 
 
@@ -1513,7 +1510,7 @@ def parse_opencourant_th_csv(th_csv_path: Path, spec: SampleSpec) -> PhysicalTra
         measured_deformation=measured,
         field_arrays={"kinetic_energy_J": ke, "internal_energy_J": ie},
         summary={"peak_load_kN": round(float(np.max(loads)), 6), "energy_gate": energy_report},
-        solver_config=asdict(sv),
+        solver_config={**asdict(sv), "sample_seed": int(spec.seed)},
     )
 
 

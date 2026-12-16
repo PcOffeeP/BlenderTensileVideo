@@ -369,6 +369,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             ms.material_family == "复材" and fr.delam_opening_style == "rigid_straight_wedge",
             "Delam stages require CFRP rigid_straight_wedge",
         )
+        _check(
+            len(fr.delam_stages) <= 2,
+            f"OpenCourant 4-ply laminate supports at most 2 pre-peak delamination stages (2 outer plies); got {len(fr.delam_stages)}",
+        )
         prev_p = 0.055
         cum_drop = 0.0
         for idx_st, st in enumerate(fr.delam_stages):
@@ -381,7 +385,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
                     st.trigger_progress >= prev_p + 0.04,
                     f"Delam stage {idx_st} trigger_progress ({st.trigger_progress}) too close to previous ({prev_p})",
                 )
-            _check(0.01 <= st.stiffness_drop_frac <= 0.45, f"Invalid stiffness_drop_frac: {st.stiffness_drop_frac}")
+            _check(
+                0.10 <= st.stiffness_drop_frac <= 0.36,
+                f"stiffness_drop_frac ({st.stiffness_drop_frac}) must lie in supported 4-ply thickness range [0.10, 0.36]",
+            )
             _check(0.5 <= st.wedge_angle_deg <= 12.0, f"Rigid wedge angle out of realistic [0.5, 12] deg: {st.wedge_angle_deg}")
             cum_drop += st.stiffness_drop_frac
             prev_p = st.trigger_progress

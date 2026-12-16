@@ -446,36 +446,39 @@ def _schedule_multi_tow_rigid(
 
     if delam_steps and tl.first_event_s is not None:
         cand_f = round(tl.first_event_s * fps)
-        if not (f_start < cand_f < f_tear_start - 1):
+        max_delam_f = f_tear_start - 2
+        n_stages = len(delam_steps)
+        if not (f_start < cand_f <= max_delam_f) or (cand_f + 3 * (n_stages - 1) > max_delam_f):
             raise ValidationError(
-                f"Cannot anchor CFRP first_event_s={tl.first_event_s} (F{cand_f}) between load_start (F{f_start}) "
-                f"and pre-tear frame (F{f_tear_start - 1}) at fps={fps}."
+                f"Cannot schedule {n_stages} CFRP delamination stage(s) starting at first_event_s={tl.first_event_s} "
+                f"(F{cand_f}) with >=3-frame spacing strictly before tear onset F{f_tear_start} (max F{max_delam_f}) at fps={fps}."
             )
         f_anchor = cand_f
         s_anchor = delam_steps[0]
         mapped = [f_anchor]
-        for s_k in delam_steps[1:]:
+        for idx_s, s_k in enumerate(delam_steps[1:], start=1):
             if n_pre > s_anchor:
                 frac = (s_k - s_anchor) / max(1, n_pre - s_anchor)
-                f_k = f_anchor + round(frac * ((f_tear_start - 1) - f_anchor))
+                f_k = f_anchor + round(frac * (max_delam_f - f_anchor))
             else:
-                f_k = f_anchor + 3
-            mapped.append(f_k)
-        # Enforce >= 3 frame separation within [f_anchor .. f_tear_start - 2] while preserving f_anchor exactly
-        if len(mapped) > 1:
-            max_f = f_tear_start - 2
-            for k in range(1, len(mapped)):
-                mapped[k] = max(mapped[k - 1] + 3, min(max_f, mapped[k]))
-            for k in range(len(mapped) - 2, 0, -1):
-                mapped[k] = min(mapped[k], mapped[k + 1] - 3)
+                f_k = mapped[-1] + 3
+            stage_upper = max_delam_f - 3 * (n_stages - 1 - idx_s)
+            mapped.append(max(mapped[-1] + 3, min(stage_upper, f_k)))
         delam_drop_frames = mapped
     elif delam_steps:
-        mapped = [f_start + round((s_k / max(1, n_pre)) * pre_load_frames) for s_k in delam_steps]
+        n_stages = len(delam_steps)
         min_f = f_start + 2
-        max_f = f_tear_start - 2
-        mapped[0] = max(min_f, min(max_f, mapped[0]))
-        for k in range(1, len(mapped)):
-            mapped[k] = max(mapped[k - 1] + 3, min(max_f, mapped[k]))
+        max_delam_f = f_tear_start - 2
+        if min_f + 3 * (n_stages - 1) > max_delam_f:
+            raise ValidationError(
+                f"Timeline pre-tear span too short for {n_stages} CFRP delamination stage(s) before F{f_tear_start}."
+            )
+        mapped = []
+        for idx_s, s_k in enumerate(delam_steps):
+            f_k = f_start + round((s_k / max(1, n_pre)) * pre_load_frames)
+            lo = min_f if idx_s == 0 else (mapped[-1] + 3)
+            hi = max_delam_f - 3 * (n_stages - 1 - idx_s)
+            mapped.append(max(lo, min(hi, f_k)))
         delam_drop_frames = mapped
 
     pre_idx = np.arange(n_pre + 1, dtype=np.float64)
@@ -579,8 +582,8 @@ def _schedule_multi_tow_rigid(
 
             frame_ch[i] = ch_mm
             frame_eps[i] = float(step_eps[phys_idx])
-            frame_delam[i] = len(fr.delam_stages)
-            frame_wedge[i] = 1.0
+            frame_delam[i] = len(delam_drop_frames)
+            frame_wedge[i] = 1.0 if delam_drop_frames else 0.0
             frame_rupt[i] = int(step_rupt[phys_idx])
             frame_sep_flag[i] = int(step_sep[phys_idx])
 
@@ -608,8 +611,8 @@ def _schedule_multi_tow_rigid(
 
             frame_ch[i] = ch_mm
             frame_eps[i] = 0.0
-            frame_delam[i] = len(fr.delam_stages)
-            frame_wedge[i] = 1.0
+            frame_delam[i] = len(delam_drop_frames)
+            frame_wedge[i] = 1.0 if delam_drop_frames else 0.0
             frame_rupt[i] = prog - 1
             frame_sep_flag[i] = 1
 

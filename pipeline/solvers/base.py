@@ -202,17 +202,18 @@ REQUIRED_SOLVER_CONFIG_KEYS: tuple[str, ...] = (
     "opencourant_image",
     "opencourant_digest",
     "mpi_ranks",
+    "sample_seed",
 )
 
 
 def ensure_solver_compatible(spec: SampleSpec, traj: PhysicalTrajectory) -> None:
     """
     Verify that rescheduling does not silently swap numerical solver parameters (backend, mesh,
-    image/digest, mpi_ranks), reuse legacy PhysicalTrajectory artifacts lacking solver_config
-    provenance, or tighten acceptance thresholds (max_ke_ie_ratio) past what the solved
-    PhysicalTrajectory actually satisfies.
+    image/digest, mpi_ranks, sample_seed), reuse legacy PhysicalTrajectory artifacts lacking
+    solver_config provenance, or tighten acceptance thresholds (max_ke_ie_ratio) past what the
+    solved PhysicalTrajectory actually satisfies.
     """
-    req = asdict(spec.production.solver)
+    req = {**asdict(spec.production.solver), "sample_seed": int(spec.seed)}
     if traj.backend != req["backend"]:
         raise ValidationError(
             f"PhysicalTrajectory backend {traj.backend!r} != requested {req['backend']!r}; re-run physics solve."
