@@ -1,56 +1,80 @@
-"""Pluggable dual physics solver dispatcher emitting standardized TrajectoryPackage."""
+"""Layer 2 pluggable displacement-domain physics solver registry & dispatcher."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from pipeline.blocks.definitions import ComposedSampleSpec
-from pipeline.blocks.validator import ValidationError, validate_sample
-from pipeline.trajectories.package import (
-    TrajectoryPackage,
-    load_trajectory_package,
-    remap_basis_trajectory,
+from pipeline.spec.definitions import SampleSpec
+from pipeline.spec.validator import validate_sample
+
+from .base import (
+    DriverMode,
+    PhysicalTrajectory,
+    PhysicsSolver,
+    ensure_experiment_matches,
+    load_physical_trajectory,
+    save_physical_trajectory,
 )
-
-from .calculix_3d import CCX_BIN, solve_calculix_3d
-from .contact_laminate import (
-    reconstruct_cfrp_from_csv,
-    reconstruct_slip_from_csv,
-    solve_contact_or_laminate,
+from .calculix import CCX_BIN, CalculiXSolver
+from .laminate_tows import LaminateTowsLegacySolver
+from .opencourant import (
+    ContainerHealth,
+    OpenCourantSolver,
+    OpenCourantUnavailableError,
+    QuasiStaticEnergyViolation,
+    build_opencourant_rad_deck,
+    check_opencourant_runtime,
+    parse_opencourant_th_csv,
+    validate_quasi_static_energy,
 )
+from .slip_contact import SlipContactLegacySolver
+
+SOLVER_REGISTRY: dict[str, PhysicsSolver] = {
+    "calculix": CalculiXSolver(),
+    "opencourant": OpenCourantSolver(),
+    "slip_contact_legacy": SlipContactLegacySolver(),
+    "laminate_tows_legacy": LaminateTowsLegacySolver(),
+}
 
 
-def solve_trajectory(
-    spec: ComposedSampleSpec,
+def get_solver(backend: str) -> PhysicsSolver:
+    if backend not in SOLVER_REGISTRY:
+        raise ValueError(f"Unsupported solver backend {backend!r}; registered: {sorted(SOLVER_REGISTRY)}")
+    return SOLVER_REGISTRY[backend]
+
+
+def solve_physical_trajectory(
+    spec: SampleSpec,
     out_dir: Path,
     *,
     force_rerun: bool = False,
-    plot_checkup: bool = True,
-) -> TrajectoryPackage:
-    """Validate 5-block spec and solve/remap into a standardized TrajectoryPackage."""
+) -> PhysicalTrajectory:
+    """Validate SampleSpec and run its registered displacement-domain physics solver."""
     validate_sample(spec, allow_populated_d2_d6=False)
-    backend = spec.loading_timeline.solver_backend
-    if backend == "calculix_3d":
-        return solve_calculix_3d(spec, out_dir, force_rerun=force_rerun, plot_checkup=plot_checkup)
-    if backend == "contact_laminate":
-        return solve_contact_or_laminate(spec, out_dir, plot_checkup=plot_checkup)
-    if backend == "basis_remap":
-        assert spec.loading_timeline.basis_trajectory_id is not None
-        basis_pkg = load_trajectory_package(out_dir, spec.loading_timeline.basis_trajectory_id)
-        if basis_pkg.populated_spec.track != "1A" or basis_pkg.populated_spec.pool != "train":
-            raise ValidationError(
-                f"Track 2 basis_trajectory_id must reference a Track 1A train trajectory; got {basis_pkg.sample_id!r} "
-                f"(track={basis_pkg.populated_spec.track!r}, pool={basis_pkg.populated_spec.pool!r})"
-            )
-        return remap_basis_trajectory(spec, basis_pkg, out_dir, plot_checkup=plot_checkup)
-    raise ValueError(f"Unsupported solver_backend: {backend!r}")
+    solver = get_solver(spec.production.solver.backend)
+    return solver.solve(spec, out_dir, force_rerun=force_rerun)
 
 
 __all__ = [
     "CCX_BIN",
-    "reconstruct_cfrp_from_csv",
-    "reconstruct_slip_from_csv",
-    "solve_calculix_3d",
-    "solve_contact_or_laminate",
-    "solve_trajectory",
+    "CalculiXSolver",
+    "ContainerHealth",
+    "DriverMode",
+    "LaminateTowsLegacySolver",
+    "OpenCourantSolver",
+    "OpenCourantUnavailableError",
+    "PhysicalTrajectory",
+    "PhysicsSolver",
+    "QuasiStaticEnergyViolation",
+    "SOLVER_REGISTRY",
+    "SlipContactLegacySolver",
+    "build_opencourant_rad_deck",
+    "check_opencourant_runtime",
+    "ensure_experiment_matches",
+    "get_solver",
+    "load_physical_trajectory",
+    "parse_opencourant_th_csv",
+    "save_physical_trajectory",
+    "solve_physical_trajectory",
+    "validate_quasi_static_energy",
 ]

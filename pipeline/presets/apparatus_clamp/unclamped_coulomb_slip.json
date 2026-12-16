@@ -1,0 +1,11 @@
+{
+  "preset_id": "unclamped_coulomb_slip",
+  "embed_length_mm": 16.0,
+  "load_axis": "竖直",
+  "motion_mode": "下定上动",
+  "clamp_state": "未夹紧",
+  "machine_stiffness_kN_per_mm": 120.0,
+  "static_friction_limit_kN": 4.2,
+  "kinetic_friction_ratio": 0.36,
+  "serration_pitch_mm": 0.72
+}

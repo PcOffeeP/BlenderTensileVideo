@@ -1,21 +1,19 @@
 {
   "sample_id": "t1b_anom_cfrp_delam",
-  "title_zh": "Track 1B 异常验证 · 碳纤刚性直楔分层与 Bullet 刚体崩断",
+  "title_zh": "Track 1B · 碳纤分层直楔与 Bullet 刚体崩断",
   "track": "1B",
   "archetype": "A07",
   "variant": "pos",
-  "seed": 900000002,
-  "blocks": {
+  "seed": 900000007,
+  "experiment": {
     "material_specimen": "t700_cfrp_laminate_20tow",
-    "apparatus_clamp": "val_portal_hydraulic_clamped",
-    "loading_timeline": "t1b_cfrp_delam_burst_20s",
-    "failure_post": "cfrp_rigid_wedge_bullet_burst",
-    "studio_camera_imaging": "val_eevee_optical_lab_front"
+    "apparatus_clamp": "clamped_standard_120kN_mm",
+    "failure_rule": "cfrp_rigid_wedge_bullet_burst"
   },
-  "overrides": {
-    "studio_camera_imaging": {
-      "surface_finish": "单向/编织碳纤",
-      "specimen_natural_palette": "natural_carbon_graphite"
-    }
-  }
+  "production": {
+    "timeline": "cfrp_delam_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "laminate_tows_legacy"
+  },
+  "overrides": {}
 }

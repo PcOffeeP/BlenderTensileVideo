@@ -1,0 +1,43 @@
+{
+  "preset_id": "cfrp_rigid_wedge_bullet_burst",
+  "outcome": "完全断裂",
+  "mechanism": "界面脱粘",
+  "site_class": "标距内",
+  "site_coord_mm": 0.0,
+  "crack_init_count": "多处",
+  "crack_angle_deg": 0.0,
+  "surface_morphology": "参差刚性纤维簇",
+  "progression_steps": 3,
+  "debond_length_mm": 22.0,
+  "debond_opening_mm": 2.1,
+  "event_order": "分层先于断裂",
+  "machine_stop_rule": "短续行自动停机",
+  "free_shard_count": 14,
+  "free_segment_motion": "Bullet刚体崩飞落台",
+  "motion_damping": 0.35,
+  "allow_flexible_bending": false,
+  "post_oscillation_amp": 0.0,
+  "delam_opening_style": "rigid_straight_wedge",
+  "snap_duration_frames": 1,
+  "coasting_disp_mm": 2.8,
+  "bristle_stagger_mm": 10.5,
+  "bristle_splay_deg_max": 4.5,
+  "eta_ke_max": 0.28,
+  "splinter_dimensions_mm": [16.5, 1.45, 0.68],
+  "delam_stages": [
+    {
+      "trigger_progress": 0.56,
+      "stiffness_drop_frac": 0.14,
+      "wedge_angle_deg": 4.2,
+      "peeled_outer_tows": 4,
+      "eject_early_slivers": 0
+    },
+    {
+      "trigger_progress": 0.78,
+      "stiffness_drop_frac": 0.16,
+      "wedge_angle_deg": 6.4,
+      "peeled_outer_tows": 8,
+      "eject_early_slivers": 2
+    }
+  ]
+}

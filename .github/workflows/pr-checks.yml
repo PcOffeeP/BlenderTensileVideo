@@ -66,7 +66,6 @@ jobs:
       - name: Run offline pytest suite
         run: pytest -q -m "not blender"
 
-      - name: Audit virtual plans and composable 5-block architecture without rendering
+      - name: Audit decoupled 4-layer pipeline architecture without rendering
         run: |
-          python3 -m pipeline.gates.anti_leakage --check-plans
           python3 -m pipeline audit

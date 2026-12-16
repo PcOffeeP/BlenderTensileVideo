@@ -1,16 +1,19 @@
 {
   "sample_id": "t1a_metal_ductile_fea",
-  "title_zh": "Track 1A · 金属延性颈缩断裂 (CalculiX 2.23 三维有限元直驱)",
+  "title_zh": "Track 1A · 金属延性颈缩断裂 (CalculiX 2.23 位移域有限元)",
   "track": "1A",
   "archetype": "A01",
   "variant": "pos",
   "seed": 700000001,
-  "blocks": {
+  "experiment": {
     "material_specimen": "q235_flat_bar",
-    "apparatus_clamp": "train_dual_col_bolted_clamped",
-    "loading_timeline": "t1a_ductile_fea_20s",
-    "failure_post": "ductile_shear_cup_cone",
-    "studio_camera_imaging": "train_eevee_industrial_slate"
+    "apparatus_clamp": "clamped_standard_120kN_mm",
+    "failure_rule": "ductile_shear_cup_cone"
+  },
+  "production": {
+    "timeline": "ductile_20s_30fps",
+    "studio": "train_eevee_industrial_slate",
+    "solver": "calculix_default"
   },
   "overrides": {}
 }

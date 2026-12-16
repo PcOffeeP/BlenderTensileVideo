@@ -1,0 +1,33 @@
+{
+  "sample_id": "vtrain_metal_ductile_variant_45s",
+  "title_zh": "Track 2 · 物理参数同步变化 + 随机场景金属延性变体 (45s)",
+  "track": "2",
+  "archetype": "A01",
+  "variant": "pos",
+  "seed": 200000001,
+  "randomize_studio": true,
+  "experiment": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "clamped_standard_120kN_mm",
+    "failure_rule": "ductile_shear_cup_cone"
+  },
+  "production": {
+    "timeline": "ductile_45s_25fps",
+    "studio": "train_eevee_industrial_slate",
+    "solver": "calculix_default"
+  },
+  "overrides": {
+    "experiment": {
+      "material_specimen": {
+        "width_mm": 14.0,
+        "yield_stress_MPa": 345.0,
+        "swift_hardening_n": 0.18,
+        "imperfection_center_z_mm": 5.5
+      },
+      "failure_rule": {
+        "site_coord_mm": 5.5,
+        "crack_angle_deg": 38.0
+      }
+    }
+  }
+}
