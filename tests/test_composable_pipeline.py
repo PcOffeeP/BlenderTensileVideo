@@ -923,6 +923,17 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
         b_rows = load_curve_csv_rows(b_pkg.csv_path)
         assert b_rows[412]["load_kN"] > 0.0 and b_rows[413]["load_kN"] == 0.0
 
+        # Switching ONLY backend to calculix (which emits field_3d) must fail upfront in validate_sample
+        brittle_ccx = replace(
+            brittle_cfrp,
+            production=replace(
+                brittle_cfrp.production,
+                solver=replace(brittle_cfrp.production.solver, backend="calculix"),
+            ),
+        )
+        with pytest.raises(ValidationError, match="Quantized fracture timeline|Non-monotonic fracture timeline"):
+            validate_sample(brittle_ccx)
+
     # BLOCK #6: Unsupported Milestone-1 geometries (cutout / circular rod) rejected upfront
     with_hole = replace(
         spec,

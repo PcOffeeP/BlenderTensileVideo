@@ -242,7 +242,7 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
 
     # 5. Director Timeline Bounds (ProductionSpec.timeline)
     is_slip_driver = ac.clamp_state == "未夹紧"
-    is_cfrp_driver = (not is_slip_driver) and (ms.material_family == "复材")
+    is_cfrp_driver = (not is_slip_driver) and (ms.material_family == "复材") and (sv.backend == "opencourant")
     if is_slip_driver or is_cfrp_driver:
         driver_label = "unclamped slip (rigid_slide)" if is_slip_driver else "CFRP laminate (multi_tow_rigid)"
         _check(
