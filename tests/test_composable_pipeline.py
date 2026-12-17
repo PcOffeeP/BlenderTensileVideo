@@ -1861,3 +1861,42 @@ def test_fracture_site_class_validation_export_guard_and_studio_markers() -> Non
     )
     with pytest.raises(ValidationError, match="markers"):
         validate_sample(bad_markers)
+
+    # Non-slip metal specimen permits markers='无'; A11 unclamped slip requires jaw scuff-band reference
+    validate_sample(
+        replace(
+            metal,
+            production=replace(metal.production, studio=replace(metal.production.studio, markers="无")),
+        )
+    )
+    slip = load_composition("t1b_anom_unclamped_slip")
+    validate_sample(slip)
+    for forbidden_slip_marker in ("无", "标准双标距细线"):
+        bad_slip_markers = replace(
+            slip,
+            production=replace(slip.production, studio=replace(slip.production.studio, markers=forbidden_slip_marker)),
+        )
+        with pytest.raises(ValidationError, match="scuff-band reference"):
+            validate_sample(bad_slip_markers)
+
+
+def test_merge_render_spec_rejects_stale_experiment_sha256(tmp_path: Path) -> None:
+    """Reuse path (`render`/`sync-video`) must reject RenderTrajectory whose summary experiment_sha256 is stale."""
+    slip = load_composition("t1b_anom_unclamped_slip")
+    _, _, s_meta = build_opencourant_rad_deck(slip)
+    slip_csv = tmp_path / "slip_reuse.csv"
+    _write_synthetic_slip_th_csv(slip_csv, s_meta)
+    phys = parse_opencourant_slip_results(slip_csv, slip, s_meta)
+    pkg = schedule_render_trajectory(slip, phys, tmp_path / "out", plot_checkup=False)
+
+    # Matching experiment_sha256 succeeds
+    eff = merge_render_spec(slip, pkg)
+    assert eff.sample_id == slip.sample_id
+
+    # Stale / mismatched experiment_sha256 (e.g., from pre-normalization package) MUST fail
+    stale_pkg = replace(pkg, summary={**pkg.summary, "experiment_sha256": "0" * 64})
+    with pytest.raises(ValidationError, match="experiment_sha256"):
+        merge_render_spec(slip, stale_pkg)
+    missing_pkg = replace(pkg, summary={k: v for k, v in pkg.summary.items() if k != "experiment_sha256"})
+    with pytest.raises(ValidationError, match="experiment_sha256"):
+        merge_render_spec(slip, missing_pkg)

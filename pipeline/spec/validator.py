@@ -455,6 +455,11 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
         sc.markers in ("无", "标准双标距细线", "双标距线+哑光夹口咬痕带"),
         f"Milestone 1 renderer supports markers in ('无', '标准双标距细线', '双标距线+哑光夹口咬痕带'); got {sc.markers!r}",
     )
+    if ac.clamp_state == "未夹紧":
+        _check(
+            sc.markers == "双标距线+哑光夹口咬痕带",
+            f"Unclamped slip (A11) requires jaw scuff-band reference markers='双标距线+哑光夹口咬痕带'; got {sc.markers!r}",
+        )
 
 
 def validate_batch_diversity(specs: Sequence[SampleSpec]) -> dict[str, Any]:

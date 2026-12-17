@@ -23,7 +23,12 @@ from typing import Any
 
 from pipeline.presets import _deep_merge, compose_sample, list_presets, load_composition
 from pipeline.solvers import load_physical_trajectory, solve_physical_trajectory
-from pipeline.spec.definitions import PARAMETER_64_MAP, SampleSpec, resolve_spec_path
+from pipeline.spec.definitions import (
+    PARAMETER_64_MAP,
+    SampleSpec,
+    experiment_physics_fingerprint,
+    resolve_spec_path,
+)
 from pipeline.spec.validator import (
     ValidationError,
     audit_isolation_pool_disjointness,
@@ -75,6 +80,14 @@ def merge_render_spec(requested_spec: SampleSpec, pkg: RenderTrajectory) -> Samp
     if physics_or_timeline_changed:
         raise ValidationError(
             f"Experiment, timeline, solver, or seed changed relative to RenderTrajectory for {solved.sample_id!r}; "
+            "re-run `solve` or `schedule` before `render` / `sync-video`."
+        )
+    expected_exp_sha = experiment_physics_fingerprint(requested_spec.experiment)
+    recorded_exp_sha = pkg.summary.get("experiment_sha256")
+    if recorded_exp_sha != expected_exp_sha:
+        raise ValidationError(
+            f"RenderTrajectory experiment_sha256 ({recorded_exp_sha!r}) does not match current "
+            f"experiment fingerprint ({expected_exp_sha!r}) for {solved.sample_id!r}; "
             "re-run `solve` or `schedule` before `render` / `sync-video`."
         )
 
