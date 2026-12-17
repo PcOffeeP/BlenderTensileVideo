@@ -352,8 +352,9 @@ def _schedule_rigid_slide(
             )
             continue
 
-        if i <= f_slip:
-            s_val = s_first * ((i - f_start) / max(1, f_slip - f_start))
+        if i < f_slip:
+            pre_end_s = max(0, s_first - 1)
+            s_val = pre_end_s * ((i - f_start) / max(1, (f_slip - 1) - f_start)) if (f_slip - 1) > f_start else 0.0
         else:
             p_after = (i - f_slip) / max(1, (total_frames - 1) - f_slip)
             s_val = s_first + (n_steps - 1 - s_first) * p_after

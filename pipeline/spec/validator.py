@@ -115,6 +115,24 @@ def randomize_studio_for_sample(
     )
 
 
+def classify_fracture_site_mm(
+    z_mm: float,
+    gauge_span_mm: tuple[float, float],
+    free_length_mm: float,
+    *,
+    grip_root_margin_mm: float = 4.0,
+) -> str:
+    """Classify fracture z-coordinate against gauge span [g0, g1] and grip root ±(L/2 - margin)."""
+    g0, g1 = float(gauge_span_mm[0]), float(gauge_span_mm[1])
+    half_free = 0.5 * float(free_length_mm)
+    zf = float(z_mm)
+    if g0 <= zf <= g1:
+        return "标距内"
+    if abs(zf) >= half_free - grip_root_margin_mm:
+        return "夹口根部"
+    return "标距外非根部"
+
+
 def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) -> None:
     """Validate decoupled ExperimentSpec + ProductionSpec + cross-layer invariants."""
     audit_isolation_pool_disjointness()
@@ -259,6 +277,21 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     _check(tl.duration_s >= 5.0 and 0.1 <= tl.load_start_s < 0.6 * tl.duration_s, "Invalid duration_s / load_start_s")
     if fr.outcome == "完全断裂":
         _check(
+            fr.site_class in ("标距内", "标距外非根部"),
+            f"Milestone 1 fracture site_class must be '标距内' or '标距外非根部' "
+            f"(fracture center stays >= 9mm inside free span away from grip roots); got {fr.site_class!r}",
+        )
+        _check(
+            abs(fr.site_coord_mm) <= half_free - 9.0,
+            f"Fracture site_coord_mm ({fr.site_coord_mm}) must stay >= 9.0mm inside free span ±{half_free}",
+        )
+        expected_site_class = classify_fracture_site_mm(fr.site_coord_mm, ms.gauge_span_mm, ms.free_length_mm)
+        _check(
+            expected_site_class == fr.site_class,
+            f"Fracture site_class={fr.site_class!r} contradicts site_coord_mm={fr.site_coord_mm} "
+            f"for gauge_span_mm={ms.gauge_span_mm} (classified as {expected_site_class!r})",
+        )
+        _check(
             tl.first_event_s is not None and tl.final_separation_s is not None,
             "Complete fracture requires first_event_s and final_separation_s",
         )
@@ -299,6 +332,12 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
                 f"field_3d fracture site_coord_mm ({fr.site_coord_mm}) must stay aligned within 2.0mm of "
                 f"imperfection_center_z_mm ({ms.imperfection_center_z_mm}) so solved neck matches rendered split",
             )
+            imp_site_class = classify_fracture_site_mm(ms.imperfection_center_z_mm, ms.gauge_span_mm, ms.free_length_mm)
+            _check(
+                imp_site_class == fr.site_class,
+                f"field_3d imperfection_center_z_mm ({ms.imperfection_center_z_mm}) classifies as {imp_site_class!r}, "
+                f"contradicting site_class={fr.site_class!r}",
+            )
         if ms.material_family == "复材" and fr.progression_steps > 1:
             n_tows_total = ms.tow_grid[0] * ms.tow_grid[1]
             _check(
@@ -313,6 +352,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
                 "Post-fracture coasting exceeds video duration_s",
             )
     elif fr.outcome == "未呈现破坏":
+        _check(
+            fr.site_class == "不适用",
+            f"Intact specimen (outcome='未呈现破坏') must set site_class='不适用', got {fr.site_class!r}",
+        )
         _check(
             tl.final_separation_s is None and fr.progression_steps is None and fr.free_shard_count == 0,
             "Intact specimen cannot have G4, E8, or free_shard_count > 0",
@@ -407,6 +450,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     _check(
         sc.occlusion == "无" and sc.defocus_radius_px == 0.0,
         f"Milestone 1 renderer requires occlusion='无' and defocus_radius_px=0.0; got occlusion={sc.occlusion!r}, defocus_radius_px={sc.defocus_radius_px}",
+    )
+    _check(
+        sc.markers in ("无", "标准双标距细线", "双标距线+哑光夹口咬痕带"),
+        f"Milestone 1 renderer supports markers in ('无', '标准双标距细线', '双标距线+哑光夹口咬痕带'); got {sc.markers!r}",
     )
 
 

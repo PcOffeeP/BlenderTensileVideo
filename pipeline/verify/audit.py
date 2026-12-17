@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.validator import validate_sample
+from pipeline.spec.validator import classify_fracture_site_mm, validate_sample
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
     compute_spec_digest,
@@ -207,6 +207,15 @@ def build_downstream_timeline_entry(
                 break
 
     fold_label = "virtual_train" if spec.pool == "train" else "virtual_eval"
+    if is_fractured:
+        actual_z = float(md.neck_center_z_mm) if md.neck_center_z_mm is not None else float(fr.site_coord_mm)
+        actual_site_class = classify_fracture_site_mm(actual_z, ms.gauge_span_mm, ms.free_length_mm)
+        if actual_site_class != fr.site_class:
+            raise ValueError(
+                f"Solved/actual fracture center z={actual_z:.3f}mm classifies as {actual_site_class!r} "
+                f"(gauge_span_mm={ms.gauge_span_mm}), contradicting configured site_class={fr.site_class!r} "
+                f"for {spec.sample_id!r}."
+            )
     cuts = sorted({0, len(pts_table) // 2, *([f_pre, f_post] if f_post is not None else []), len(pts_table) - 1})
 
     return {

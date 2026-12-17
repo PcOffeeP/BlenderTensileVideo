@@ -1016,12 +1016,27 @@ def parse_opencourant_slip_results(
         eps_unis[k] = e_uni
         pulled_flags[k] = 1 if is_out else 0
 
+    # Locate true sustained jaw-vs-specimen slip onset directly from relative slip displacement (>= 0.05 mm
+    # sustained across consecutive steps) rather than waiting for peak friction load, so exported
+    # unclamped_start_sec never lags behind genuine physical relative slip.
+    slip_onset_thresh_mm = 0.05
+    slip_onset_idx: int | None = None
+    for k in range(1, n):
+        win_end = min(n, k + 3)
+        if slips[k] >= slip_onset_thresh_mm and bool(np.all(slips[k:win_end] >= slip_onset_thresh_mm)):
+            slip_onset_idx = k
+            break
+    if slip_onset_idx is None:
+        slip_onset_idx = max(1, peak_idx)
+
+    for k in range(n):
+        is_out = (pullout_idx is not None) and (k >= pullout_idx)
         if k == 0:
             regimes.append("idle")
         elif is_out:
             regimes.append("pulled_out")
-        elif k <= peak_idx:
-            regimes.append("toe_in" if k < max(2, peak_idx // 5) else "elastic")
+        elif k < slip_onset_idx:
+            regimes.append("toe_in" if k < max(2, slip_onset_idx // 3) else "elastic")
         else:
             regimes.append("stick_slip")
 
@@ -1045,6 +1060,9 @@ def parse_opencourant_slip_results(
         "opencourant_digest": rt.get("actual_digest"),
         "opencourant_expected_digest": spec.production.solver.opencourant_digest,
         "peak_load_kN": round(float(np.max(loads)), 6),
+        "peak_step_idx": int(peak_idx),
+        "slip_onset_step_idx": int(slip_onset_idx),
+        "slip_onset_disp_mm": round(float(slips[slip_onset_idx]), 6),
         "energy_gate": slip_energy_gate,
         "pullout_step_idx": pullout_idx,
         "pullout_disp_mm": round(pullout_disp_mm, 4) if pullout_disp_mm is not None else None,
@@ -1069,7 +1087,7 @@ def parse_opencourant_slip_results(
         true_strains=true_strains,
         true_stresses_MPa=true_stresses,
         regimes=tuple(regimes),
-        first_event_idx=max(1, peak_idx),
+        first_event_idx=slip_onset_idx,
         separation_idx=None,
         measured_deformation=measured,
         field_arrays={
@@ -1324,16 +1342,26 @@ def parse_opencourant_cfrp_results(
 
         tear_start_idx = len(disps)
         last_ch = disps[-1]
-        u_collapse_span = max(0.04, float(u_raw[sep_raw_idx]) - u_pre_end)
+        u_sep_raw = float(u_raw[sep_raw_idx])
+        u_collapse_span = u_sep_raw - u_pre_end
+        if u_collapse_span <= 1e-6:
+            raise ValueError(
+                f"OpenCourant CFRP collapse span too narrow ({u_collapse_span:.6f} mm) to resolve "
+                f"progression_steps={prog_steps} between u_pre_end={u_pre_end:.6f} and u_sep={u_sep_raw:.6f}."
+            )
         for df in range(prog_steps):
             frac_d = (df + 1) / prog_steps
             ch_k = last_ch + frac_d * u_collapse_span
             if df < prog_steps - 1:
                 u_probe = u_pre_end + frac_d * u_collapse_span
                 f_k = float(np.interp(u_probe, u_raw, load_raw))
+                if f_k <= 1e-5:
+                    raise ValueError(
+                        f"OpenCourant CFRP interpolated load dropped to {f_k:.6f} kN at intermediate rupture step "
+                        f"{df + 1}/{prog_steps} (u={u_probe:.6f} mm <= u_sep={u_sep_raw:.6f} mm); "
+                        "cannot fabricate empirical loads — reduce progression_steps or refine solver output."
+                    )
                 surv_frac = float(np.sum(tow_areas[snap_step > df]))
-                if f_k <= 0.05 * peak_load:
-                    f_k = max(0.2, loads[n_pre] * surv_frac * 0.6)
                 eps_u = u_probe / max(1e-9, l_free_eff)
                 g_el, _ = measure_elastic_elongations(eps_u, ms.free_length_mm, ms.gauge_span_mm)
                 e_eng = g_el / ms.gauge_length_mm

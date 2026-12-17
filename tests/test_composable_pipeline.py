@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import csv
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -29,7 +29,7 @@ from pipeline.post_fracture import (
     evaluate_rigid_cfrp_tow_coords,
 )
 from pipeline.presets import list_presets, load_composition
-from pipeline.render.actors import compute_field_3d_checkup_indices
+from pipeline.render.actors import compute_field_3d_checkup_indices, resolve_studio_marker_flags
 from pipeline.render.mesh_ops import compute_post_fracture_gauge_z_mm, resolve_preserved_mp4_binding
 from pipeline.solvers import (
     SOLVER_REGISTRY,
@@ -308,6 +308,32 @@ def test_train_val_isolation_and_anti_reskin_diversity() -> None:
 
     s2 = load_composition("vtrain_metal_ductile_variant_45s")
     assert validate_batch_diversity([s1, s2])["unique_train_physics"] == 2
+
+    # Numerically identical JSON int vs float (thickness_mm=4 vs 4.0) must hash identically and be blocked
+    int_dict = s1.to_dict()
+    int_dict["sample_id"] = "vtrain_int_float_clone"
+    int_dict["track"] = "2"
+    int_dict["seed"] = 200001001
+    int_dict["experiment"]["material_specimen"]["thickness_mm"] = 4
+    int_dict["production"]["studio"] = asdict(
+        randomize_studio_for_sample(s1.production.studio, seed=200001001, pool="train")
+    )
+    int_clone = SampleSpec.from_dict(int_dict)
+    assert int_clone.experiment == s1.experiment
+    assert experiment_physics_fingerprint(int_clone.experiment) == experiment_physics_fingerprint(s1.experiment)
+    with pytest.raises(ValidationError, match="Duplicate physical experiment"):
+        validate_batch_diversity([s1, int_clone])
+
+    # Real thickness change (4.0 -> 4.5) must still pass batch diversity
+    diff_thick = replace(
+        int_clone,
+        sample_id="vtrain_real_thick_change",
+        experiment=replace(
+            int_clone.experiment,
+            material_specimen=replace(int_clone.experiment.material_specimen, thickness_mm=4.5),
+        ),
+    )
+    assert validate_batch_diversity([s1, diff_thick])["unique_train_physics"] == 2
 
 
 def test_input_spec_forbids_manual_d2_d6_and_high_stiffness_bending() -> None:
@@ -1499,6 +1525,7 @@ def test_intact_cfrp_bounds_loading_and_rejects_solved_fracture(tmp_path: Path) 
             failure_rule=replace(
                 base.experiment.failure_rule,
                 outcome="未呈现破坏",
+                site_class="不适用",
                 progression_steps=None,
                 free_shard_count=0,
             ),
@@ -1637,3 +1664,200 @@ def test_cfrp_early_slivers_scheduled_per_delam_stage() -> None:
     assert rel_2[:2] == [246, 246]
     assert rel_2[2:5] == [326, 326, 326]
     assert all(rf >= 406 for rf in rel_2[5:])
+
+
+def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoot(tmp_path: Path) -> None:
+    """Short CFRP collapse span (< 0.04mm) must stay within [u_pre_end, u_sep] and never fabricate loads."""
+    spec = load_composition("t1b_anom_cfrp_delam")
+    _, _, meta = build_opencourant_rad_deck(spec)
+    t_end = float(meta["t_end"])
+    t_ramp = float(meta["t_ramp"])
+    u_max = float(meta["u_max"])
+    n = 281
+    t = np.linspace(0.0, t_end, n)
+    v_c = u_max / (t_end - 0.5 * t_ramp)
+    u = np.where(t <= t_ramp, 0.5 * v_c * t * t / t_ramp, v_c * (t - 0.5 * t_ramp))
+    du = np.gradient(u)
+
+    # Construct a realistic curve with 2 pre-peak delam drops and a narrow ~0.016 mm collapse (2 raw steps)
+    f = np.zeros(n, dtype=np.float64)
+    ie = np.zeros(n, dtype=np.float64)
+    ke = np.zeros(n, dtype=np.float64)
+    for k in range(n):
+        if k < 105:
+            f[k] = 25.0 * (k / 104.0)
+        elif k < 108:
+            f[k] = 23.0  # delam drop 1
+        elif k < 126:
+            f[k] = 23.0 + 4.0 * ((k - 107) / 18.0)
+        elif k < 129:
+            f[k] = 25.5  # delam drop 2
+        elif k <= 145:
+            f[k] = 25.5 + 2.5 * ((k - 128) / 17.0)
+        elif k <= 149:
+            f[k] = 28.0 - 3.0 * (k - 145)  # k=149 -> 16.0 kN
+        elif k == 150:
+            f[k] = 2.15  # rapid real collapse midpoint (~0.008 mm after k=149)
+        elif k == 151:
+            f[k] = 0.50  # sustained separation (<= 0.70 kN, span ~0.016 mm < 0.04 mm)
+        else:
+            f[k] = 0.0
+        ie[k] = max(0.01, 0.5 * f[k] * max(u[k], 0.05)) if k <= 149 else 14.0
+        ke[k] = 0.002 * ie[k] if k <= 149 else 3.0
+
+    ext_w = np.cumsum(f * du)
+    csv_path = tmp_path / "short_collapse_T01.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as fp:
+        w = csv.DictWriter(fp, fieldnames=["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+        w.writeheader()
+        for k in range(n):
+            w.writerow(
+                {
+                    "time": f"{float(t[k]):.12f}",
+                    "INTERNAL ENERGY": f"{float(ie[k]):.12f}",
+                    "KINETIC ENERGY": f"{float(ke[k]):.12f}",
+                    "EXTERNAL WORK": f"{float(ext_w[k]):.12f}",
+                }
+            )
+    vtk_path = tmp_path / "shortA040.vtk"
+    vtk_path.write_text(
+        "# vtk DataFile Version 2.0\nshort\nASCII\nCELL_DATA 6\n"
+        "SCALARS PART_ID int 1\nLOOKUP_TABLE default\n1 2 3 4 5 5\n"
+        "SCALARS EROSION_STATUS int 1\nLOOKUP_TABLE default\n0 0 1 1 0 1\n",
+        encoding="utf-8",
+    )
+
+    phys = parse_opencourant_cfrp_results(csv_path, [vtk_path], spec, meta)
+    # Recompute exact raw derivative load array to assert zero empirical load fabrication
+    load_raw = np.maximum(0.0, np.where(du > 1e-8, np.gradient(ext_w) / np.maximum(du, 1e-8), 0.0))
+    load_raw[:2] = 0.0
+    pk = float(np.max(load_raw))
+    pk_i = int(np.argmax(load_raw))
+    sep_th = max(0.35, 0.025 * pk)
+    sep_i = next(k for k in range(pk_i + 1, len(load_raw)) if load_raw[k] <= sep_th and float(np.max(load_raw[k:])) <= sep_th)
+    pre_end = sep_i - 1
+    while pre_end > pk_i and load_raw[pre_end] < 0.15 * pk:
+        pre_end -= 1
+    u_span = float(u[sep_i] - u[pre_end])
+    assert u_span < 0.04  # genuinely shorter than old hard-coded 0.04 mm floor
+
+    tear_idx = int(phys.summary["tear_start_step_idx"])
+    sep_idx = int(phys.separation_idx)
+    prog = sep_idx - tear_idx + 1
+    assert prog == 3
+    # Displacement must stay strictly bounded by real collapse span (no overshoot past separation)
+    assert abs((phys.disps_mm[sep_idx] - phys.disps_mm[tear_idx - 1]) - u_span) < 1e-6
+    for df in range(prog - 1):
+        u_probe = float(u[pre_end]) + ((df + 1) / prog) * u_span
+        assert u_probe < float(u[sep_i])
+        expected_f = float(np.interp(u_probe, u, load_raw))
+        assert abs(float(phys.loads_kN[tear_idx + df]) - expected_f) < 1e-6
+
+
+def test_slip_onset_precedes_load_peak_and_aligns_with_unclamped_pts(tmp_path: Path) -> None:
+    """Sustained relative slip starting before load peak must anchor first_event_idx and unclamped_start_sec."""
+    slip = load_composition("t1b_anom_unclamped_slip")
+    _, _, s_meta = build_opencourant_rad_deck(slip)
+    slip_csv = tmp_path / "slip_early_onset.csv"
+    _write_synthetic_slip_th_csv(slip_csv, s_meta)
+    phys = parse_opencourant_slip_results(slip_csv, slip, s_meta)
+
+    onset_idx = int(phys.first_event_idx)
+    peak_idx = int(phys.summary["peak_step_idx"])
+    step_slip = phys.field_arrays["step_slip_mm"]
+    assert onset_idx < peak_idx
+    assert step_slip[onset_idx] >= 0.05
+    assert np.all(step_slip[:onset_idx] < 0.05)
+
+    for ev_s in (2.6, 4.0):
+        spec_ev = replace(
+            slip,
+            production=replace(slip.production, timeline=replace(slip.production.timeline, first_event_s=ev_s)),
+        )
+        pkg = schedule_render_trajectory(spec_ev, phys, tmp_path / f"slip_sched_{ev_s}", plot_checkup=False)
+        npz = np.load(pkg.npz_path, allow_pickle=False)
+        f_slip = int(pkg.summary["slip_onset_frame"])
+        assert f_slip == round(ev_s * 30)
+        # All frames strictly before unclamped_start_sec must stay below slip onset threshold
+        assert float(np.max(npz["frame_slip_mm"][:f_slip])) < 0.05 + 1e-6
+        assert float(npz["frame_slip_mm"][f_slip]) >= 0.05 - 1e-6
+        pts = [round(i / 30.0, 6) for i in range(spec_ev.total_frames)]
+        tl = build_downstream_timeline_entry(pkg.populated_spec, pts, slip_onset_frame=f_slip)
+        assert tl["unclamped_start_sec"] == pts[f_slip]
+
+
+def test_fracture_site_class_validation_export_guard_and_studio_markers() -> None:
+    """site_class must match geometry before solving and after solving; markers option must map cleanly."""
+    metal = load_composition("t1a_metal_ductile_fea")
+    # (1) Changing only site_class to '夹口根部' must fail validation (cannot produce misleading label)
+    bad_grip_root = replace(
+        metal,
+        experiment=replace(
+            metal.experiment,
+            failure_rule=replace(metal.experiment.failure_rule, site_class="夹口根部"),
+        ),
+    )
+    with pytest.raises(ValidationError, match="site_class"):
+        validate_sample(bad_grip_root)
+
+    # (2) Changing site_class to '标距外非根部' while keeping z=0mm inside [-25,25] must fail
+    bad_mismatch = replace(
+        metal,
+        experiment=replace(
+            metal.experiment,
+            failure_rule=replace(metal.experiment.failure_rule, site_class="标距外非根部"),
+        ),
+    )
+    with pytest.raises(ValidationError, match="contradicts site_coord_mm"):
+        validate_sample(bad_mismatch)
+
+    # (3) Valid off-gauge fracture ('标距外非根部' at z=32mm, gauge=[-25,25], free=±55mm) passes validation & export
+    valid_off_gauge = replace(
+        metal,
+        experiment=replace(
+            metal.experiment,
+            material_specimen=replace(metal.experiment.material_specimen, imperfection_center_z_mm=32.0),
+            failure_rule=replace(metal.experiment.failure_rule, site_class="标距外非根部", site_coord_mm=32.0),
+        ),
+    )
+    validate_sample(valid_off_gauge)
+    pts = [round(i / 30.0, 6) for i in range(valid_off_gauge.total_frames)]
+    dummy_metal_rows = [
+        {"frame_idx": i, "load_kN": 10.0, "local_neck_ratio": 1.0 if i < 330 else 0.80}
+        for i in range(valid_off_gauge.total_frames)
+    ]
+    pop_ok = valid_off_gauge.with_measured_deformation(
+        MeasuredDeformation(
+            gauge_stretch_ratio=0.1,
+            strain_distribution="局部集中",
+            min_neck_area_ratio=0.45,
+            neck_zone_width_mm=12.0,
+            neck_center_z_mm=31.8,
+        )
+    )
+    tl_ok = build_downstream_timeline_entry(pop_ok, pts, csv_rows=dummy_metal_rows)
+    assert tl_ok["authoritative_site"] == "标距外非根部"
+
+    # (4) If solved neck_center_z_mm lands inside gauge [-25,25] while configured '标距外非根部', export MUST raise
+    pop_bad = valid_off_gauge.with_measured_deformation(
+        MeasuredDeformation(
+            gauge_stretch_ratio=0.1,
+            strain_distribution="局部集中",
+            min_neck_area_ratio=0.45,
+            neck_zone_width_mm=12.0,
+            neck_center_z_mm=0.0,
+        )
+    )
+    with pytest.raises(ValueError, match="contradicting configured site_class"):
+        build_downstream_timeline_entry(pop_bad, pts, csv_rows=dummy_metal_rows)
+
+    # (5) Studio markers mapping + validation of unimplemented options
+    assert resolve_studio_marker_flags("无") == {"gauge_marks": False, "scuff_band": False}
+    assert resolve_studio_marker_flags("标准双标距细线") == {"gauge_marks": True, "scuff_band": False}
+    assert resolve_studio_marker_flags("双标距线+哑光夹口咬痕带") == {"gauge_marks": True, "scuff_band": True}
+    bad_markers = replace(
+        metal,
+        production=replace(metal.production, studio=replace(metal.production.studio, markers="散斑纹理")),
+    )
+    with pytest.raises(ValidationError, match="markers"):
+        validate_sample(bad_markers)

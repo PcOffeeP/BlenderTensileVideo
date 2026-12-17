@@ -41,6 +41,17 @@ from .mesh_ops import (
 ActorSetupResult = tuple[Callable[[int], None], list[int], dict[str, Any]]
 
 
+def resolve_studio_marker_flags(markers: str) -> dict[str, bool]:
+    """Map StudioCameraSpec.markers to concrete rendered marker visibility flags."""
+    if markers == "无":
+        return {"gauge_marks": False, "scuff_band": False}
+    if markers == "标准双标距细线":
+        return {"gauge_marks": True, "scuff_band": False}
+    if markers == "双标距线+哑光夹口咬痕带":
+        return {"gauge_marks": True, "scuff_band": True}
+    raise ValueError(f"Unsupported studio markers option: {markers!r}")
+
+
 def compute_field_3d_checkup_indices(total_frames: int, fps: int, final_separation_s: float | None) -> list[int]:
     """Compute bounded visual checkup frame indices for both fractured and intact field_3d trajectories."""
     max_f = max(0, int(total_frames) - 1)
@@ -110,8 +121,17 @@ def setup_field_3d_actor(
             reshaped[k] = np.maximum(reshaped[k], reshaped[k - 1] + 0.04)
 
     g0, g1 = ms.gauge_span_mm
-    g_low = add_box("GaugeLine_Low", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0045), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
-    g_high = add_box("GaugeLine_High", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0045), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+    marker_flags = resolve_studio_marker_flags(spec.production.studio.markers)
+    g_low = (
+        add_box("GaugeLine_Low", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0045), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        if marker_flags["gauge_marks"]
+        else None
+    )
+    g_high = (
+        add_box("GaugeLine_High", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0045), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        if marker_flags["gauge_marks"]
+        else None
+    )
 
     xs_oct = np.linspace(0.0, 0.5 * w_mm, nx + 1)
     ys_oct = np.linspace(0.0, 0.5 * t_mm, ny + 1)
@@ -168,9 +188,10 @@ def setup_field_3d_actor(
             rig.upper_grip.location.z = (half_l + jaw_disp_mm) * MM_TO_BU
             rig.upper_rod.location.z = rod_base_z + jaw_disp_mm * MM_TO_BU
             apply_coords_mm(intact_obj, map_3d_u(intact_rest, u_cur))
-            g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_cur)
-            g_low.location.z = float(g_pts[0, 2]) * MM_TO_BU
-            g_high.location.z = float(g_pts[1, 2]) * MM_TO_BU
+            if g_low is not None and g_high is not None:
+                g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_cur)
+                g_low.location.z = float(g_pts[0, 2]) * MM_TO_BU
+                g_high.location.z = float(g_pts[1, 2]) * MM_TO_BU
         else:
             intact_obj.hide_render = True
             low_obj.hide_render = False
@@ -187,12 +208,13 @@ def setup_field_3d_actor(
             high_pts[:, 2] += recoil_shift
             apply_coords_mm(low_obj, low_pts)
             apply_coords_mm(high_obj, high_pts)
-            g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_post)
-            gz0_mm, gz1_mm = compute_post_fracture_gauge_z_mm(
-                (float(g_pts[0, 2]), float(g_pts[1, 2])), (g0, g1), z_site, recoil_shift
-            )
-            g_low.location.z = gz0_mm * MM_TO_BU
-            g_high.location.z = gz1_mm * MM_TO_BU
+            if g_low is not None and g_high is not None:
+                g_pts = map_3d_u(np.array([[0.0, 0.0, g0], [0.0, 0.0, g1]]), u_post)
+                gz0_mm, gz1_mm = compute_post_fracture_gauge_z_mm(
+                    (float(g_pts[0, 2]), float(g_pts[1, 2])), (g0, g1), z_site, recoil_shift
+                )
+                g_low.location.z = gz0_mm * MM_TO_BU
+                g_high.location.z = gz1_mm * MM_TO_BU
 
     tl = spec.production.timeline
     checkup_indices = compute_field_3d_checkup_indices(spec.total_frames, tl.fps, tl.final_separation_s)
@@ -222,19 +244,32 @@ def setup_rigid_slide_actor(
     bar_obj, bar_rest = build_bar_mesh_obj(
         "Slide_Coupon", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_vals, 8, 4, rig.materials["steel"], col=rig.collection
     )
+    marker_flags = resolve_studio_marker_flags(spec.production.studio.markers)
     scuff_z0 = half_l + 0.5 * embed
     scuff_h = max(4.0, embed - 3.0)
-    scuff_obj = add_box(
-        "Slide_JawScuffBand",
-        (w_mm * MM_TO_BU * 1.006, t_mm * MM_TO_BU * 1.012, scuff_h * MM_TO_BU),
-        loc=(0.0, 0.0, scuff_z0 * MM_TO_BU),
-        mat=rig.materials["scuff"],
-        bevel=0.0,
-        col=rig.collection,
+    scuff_obj = (
+        add_box(
+            "Slide_JawScuffBand",
+            (w_mm * MM_TO_BU * 1.006, t_mm * MM_TO_BU * 1.012, scuff_h * MM_TO_BU),
+            loc=(0.0, 0.0, scuff_z0 * MM_TO_BU),
+            mat=rig.materials["scuff"],
+            bevel=0.0,
+            col=rig.collection,
+        )
+        if marker_flags["scuff_band"]
+        else None
     )
     g0, g1 = ms.gauge_span_mm
-    g_low = add_box("Slide_GaugeLow", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
-    g_high = add_box("Slide_GaugeHigh", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+    g_low = (
+        add_box("Slide_GaugeLow", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        if marker_flags["gauge_marks"]
+        else None
+    )
+    g_high = (
+        add_box("Slide_GaugeHigh", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        if marker_flags["gauge_marks"]
+        else None
+    )
     rod_base_z = rig.upper_rod.location.z
 
     def set_frame(i: int) -> None:
@@ -247,9 +282,11 @@ def setup_rigid_slide_actor(
         z_marks, _ = evaluate_elastic_bar_from_strain(
             eps_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.poisson_ratio
         )
-        g_low.location.z = float(z_marks[0]) * MM_TO_BU
-        g_high.location.z = float(z_marks[1]) * MM_TO_BU
-        scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
+        if g_low is not None and g_high is not None:
+            g_low.location.z = float(z_marks[0]) * MM_TO_BU
+            g_high.location.z = float(z_marks[1]) * MM_TO_BU
+        if scuff_obj is not None:
+            scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
 
     max_f = max(0, spec.total_frames - 1)
     raw_indices = [0, round(0.40 * max_f), pull_f - 25, pull_f + 45]
@@ -308,6 +345,7 @@ def setup_multi_tow_rigid_actor(
     embed = ac.embed_length_mm
     w_mm, t_mm = ms.width_mm, ms.thickness_mm or ms.width_mm
     g0, g1 = ms.gauge_span_mm
+    marker_flags = resolve_studio_marker_flags(spec.production.studio.markers)
     mat_cfrp, mat_core = rig.materials["cfrp"], rig.materials["cfrp_core"]
 
     tow_actors = []
@@ -323,7 +361,7 @@ def setup_multi_tow_rigid_actor(
         obj_high, rest_high = build_bar_mesh_obj(f"TowHigh_{tow.tow_idx:02d}", xb, yb, z_high, 1, 1, mat_cfrp, mat_core, cap_bottom=True, col=rig.collection)
 
         ticks = []
-        if tow.iy == 0 or tow.iy == ms.tow_grid[1] - 1:
+        if marker_flags["gauge_marks"] and (tow.iy == 0 or tow.iy == ms.tow_grid[1] - 1):
             tw_bu = max(0.002, (xb[1] - xb[0]) * MM_TO_BU * 0.98)
             ty_bu = (yb[1] - yb[0]) * MM_TO_BU * 1.04
             xc, yc = 0.5 * (xb[0] + xb[1]), 0.5 * (yb[0] + yb[1])

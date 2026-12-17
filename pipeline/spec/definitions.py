@@ -306,12 +306,27 @@ class SampleSpec:
         return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
+def _canonicalize_fingerprint_value(val: Any) -> Any:
+    """Normalize int/float numeric representations (e.g., 4 vs 4.0, -0.0 vs 0.0) while preserving booleans."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return 0.0 if fval == 0.0 else fval
+    if isinstance(val, dict):
+        return {k: _canonicalize_fingerprint_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_canonicalize_fingerprint_value(v) for v in val]
+    return val
+
+
 def experiment_physics_fingerprint(experiment: ExperimentSpec) -> str:
     """
-    Canonical SHA-256 fingerprint of pure physical experiment parameters (ignoring preset_id labels).
+    Canonical SHA-256 fingerprint of pure physical experiment parameters (ignoring preset_id labels
+    and JSON int-vs-float notation differences).
     Used by batch diversity gates to block 'same physics + swapped background/duration' duplicate videos.
     """
-    payload = asdict(experiment)
+    payload = _canonicalize_fingerprint_value(asdict(experiment))
     for section in ("material_specimen", "apparatus_clamp", "failure_rule"):
         payload[section].pop("preset_id", None)
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
