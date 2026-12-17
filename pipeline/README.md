@@ -1,8 +1,8 @@
-# `pipeline/` 四层解耦虚拟拉伸视频与物理曲线包（方案 B：CalculiX + OpenCourant）
+# `pipeline/` 四层解耦虚拟拉伸视频与物理曲线包（CalculiX + OpenCourant）
 
 完整架构设计与实测规范见 [composable-virtual-video-architecture.md](../docs/composable-virtual-video-architecture.md)。
 
-## 1. 四层职责与方案 B 双物理底座
+## 1. 四层职责与双真物理底座
 
 - **Layer 1 · `pipeline/spec/`**：把配方切分为 **物理实验输入 `ExperimentSpec`**（材料、几何、夹持力学、无秒数破坏规则）与 **导演工具配置 `ProductionSpec`**（时间轴、场景/相机/画质、求解器），完整映射 64 项参数 `A1–J8`，机械守卫物理红线、Train/Val 资产池互斥与**禁止“物理不变只换背景”**的批产多样性校验。
 - **Layer 2 · `pipeline/solvers/`（零手写近似力学模型）**：仅注册两个工业级真物理插件，统一输出纯位移域 `PhysicalTrajectory`：

@@ -1,6 +1,6 @@
-# 四层解耦虚拟拉伸视频与物理曲线架构规范（方案 B 定案）
+# 四层解耦虚拟拉伸视频与物理曲线架构规范
 
-> **状态**：已按方案 B（**CalculiX 2.23 + OpenCourant ARM64 黄金搭档**）完成全部物理求解闭环并淘汰所有手写近似物理求解器（`slip_contact.py` / `laminate_tows.py` 与旧 `pipeline/` 6 个遗留目录及 3 个老单测已全部删除；既有 `generator/` 保持只读）。
+> **状态**：已按正式的**双真物理求解器架构（CalculiX 2.23 + OpenCourant ARM64）**完成全部物理求解闭环并淘汰所有手写近似物理求解器（`slip_contact.py` / `laminate_tows.py` 与旧 `pipeline/` 6 个遗留目录及 3 个老单测已全部删除；既有 `generator/` 保持只读）。
 
 ---
 
@@ -11,7 +11,7 @@
    - **`ProductionSpec`（纯导演与工具）**：包含时间编排 `TimelinePlan`（总时长、起载/起裂/全断秒数、帧率）、场景拍摄 `StudioCameraSpec`（机架、夹具、背景、灯光、自然 PBR 材质、相机、画质）与数值求解配置 `SolverConfig`（`backend`、网格、超时、`KE/IE ≤ 5%` 门禁、锁定镜像 digest 与 `mpi_ranks ∈ [1, 8]`）。
    - 64 项参数（`A1–J8`）通过 `PARAMETER_64_MAP` 1-to-1 映射到 `SampleSpec`，`D2–D6`（`MeasuredDeformation`）由求解器实算回填，严禁输入手填。
 
-2. **方案 B 双真物理求解器分工（零手写近似力学模型）**：
+2. **双真物理求解器分工（零手写近似力学模型）**：
    - `pipeline/solvers/` 下仅保留两个工业级真物理插件（`SOLVER_REGISTRY = {"calculix", "opencourant"}`），统一实现位移域协议 `PhysicsSolver.solve(spec, out_dir) -> PhysicalTrajectory`：
      - **`calculix`（本机 CalculiX 2.23 `C3D8I` 隐式非线性有限元）**：负责慢速大变形连续体（金属延性颈缩、高分子等），保留防沙漏、精确 `±L0/2` 标距插值、全周界多边形截面积分与 48 步二分断裂截断。
      - **`opencourant`（OrbStack `linux/arm64` 原生容器显式有限元）**：锁定实测镜像 `docker.io/opencourant/opencourant:latest`（Digest `sha256:b3f042fe55bd856476bd1acc8ba9c55faa3f964e9d53b53eba3b3c7de5e4e874`，`2026-10-11`），统一 `kg, mm, ms`（对应 `kN, GPa, J`）单位制，执行容器内 `starter → mpirun engine_ompi → th_to_csv_linuxa64 / anim_to_vtk_linuxa64`：

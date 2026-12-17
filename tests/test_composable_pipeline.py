@@ -1,5 +1,5 @@
 """
-Offline regression test suite for the 4-layer Plan B tensile video & physics pipeline
+Offline regression test suite for the 4-layer dual-solver tensile video & physics pipeline
 (CalculiX 2.23 + OpenCourant ARM64 Explicit FEM, zero hand-coded physics solvers).
 
 Runs 100% offline with zero live Docker / CalculiX / Blender runtime requirements.
@@ -62,6 +62,7 @@ from pipeline.spec import (
     validate_batch_diversity,
     validate_sample,
 )
+from pipeline.spec.definitions import DelamStage
 from pipeline.spec.geometry import tow_grid_partitions
 from pipeline.timeline import (
     load_curve_csv_rows,
@@ -215,11 +216,11 @@ def _write_synthetic_cfrp_th_csv_and_vtk(dir_path: Path, deck_meta: dict, *, hig
 
 
 # ---------------------------------------------------------------------------
-# 1. Plan B Closure: Legacy Removal & Strict Unidirectional DAG
+# 1. Dual-Solver Closure: Legacy Removal & Strict Unidirectional DAG
 # ---------------------------------------------------------------------------
 
 
-def test_plan_b_clean_registry_and_legacy_retirement() -> None:
+def test_dual_solver_registry_and_legacy_retirement() -> None:
     assert set(SOLVER_REGISTRY.keys()) == {"calculix", "opencourant"}
     for rel in (
         "pipeline/assets",
@@ -244,7 +245,7 @@ def test_plan_b_clean_registry_and_legacy_retirement() -> None:
     ):
         assert not (REPO_ROOT / rel).exists(), f"Retired path still exists: {rel}"
 
-    # Verify Plan B composition backend routing
+    # Verify dual-solver composition backend routing
     assert load_composition("t1a_metal_ductile_fea").production.solver.backend == "calculix"
     assert load_composition("t1b_anom_unclamped_slip").production.solver.backend == "opencourant"
     assert load_composition("t1b_anom_cfrp_delam").production.solver.backend == "opencourant"
@@ -1485,3 +1486,154 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
         writer.writerows(s_rows)
     with pytest.raises(QuasiStaticEnergyViolation, match="quasi-static violation"):
         parse_opencourant_slip_results(slip_bad_csv, slip, s_meta)
+
+
+def test_intact_cfrp_bounds_loading_and_rejects_solved_fracture(tmp_path: Path) -> None:
+    """Intact CFRP must reject delamination stages, cap deck pull below ply failure, and reject fractured solves."""
+    base = load_composition("t1b_anom_cfrp_delam")
+    # (1) Intact CFRP with leftover delam_stages must fail validation
+    intact_with_delam = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            failure_rule=replace(
+                base.experiment.failure_rule,
+                outcome="未呈现破坏",
+                progression_steps=None,
+                free_shard_count=0,
+            ),
+        ),
+        production=replace(
+            base.production,
+            timeline=replace(base.production.timeline, final_separation_s=None),
+        ),
+    )
+    with pytest.raises(ValidationError, match="delamination"):
+        validate_sample(intact_with_delam)
+
+    # (2) Valid intact CFRP (delam_stages=()) caps deck u_max strictly below lowest ply failure threshold
+    intact_ok = replace(
+        intact_with_delam,
+        experiment=replace(
+            intact_with_delam.experiment,
+            failure_rule=replace(intact_with_delam.experiment.failure_rule, delam_stages=()),
+        ),
+    )
+    validate_sample(intact_ok)
+    _, _, intact_meta = build_opencourant_rad_deck(intact_ok)
+    min_ply_u = min(intact_meta["ply_fail_strains"]) * intact_ok.experiment.material_specimen.free_length_mm
+    assert intact_meta["u_max"] < 0.85 * min_ply_u
+
+    # (3) Feeding a fractured CFRP TH CSV / VTK into intact parser MUST raise ValueError (never silently suppress)
+    _, _, frac_meta = build_opencourant_rad_deck(base)
+    frac_csv, frac_vtks = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, frac_meta)
+    with pytest.raises(ValueError, match="contradicting requested intact outcome"):
+        parse_opencourant_cfrp_results(frac_csv, frac_vtks, intact_ok, frac_meta)
+
+    # (4) Feeding a genuinely elastic intact TH CSV (no drop, no erosion) succeeds cleanly
+    intact_csv = tmp_path / "intact_cfrp_th.csv"
+    intact_vtk = tmp_path / "intact_cfrp.vtk"
+    t_end = float(intact_meta["t_end"])
+    t_ramp = float(intact_meta["t_ramp"])
+    u_max = float(intact_meta["u_max"])
+    ts = np.linspace(0.0, t_end, 121)
+    u = np.where(
+        ts <= t_ramp,
+        0.5 * (u_max / (t_end - 0.5 * t_ramp)) * (ts**2) / t_ramp,
+        0.5 * (u_max / (t_end - 0.5 * t_ramp)) * t_ramp + (u_max / (t_end - 0.5 * t_ramp)) * (ts - t_ramp),
+    )
+    k_eff = 20.0
+    ew = 0.5 * k_eff * (u**2)
+    with intact_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["time", "INTERNAL ENERGY", "KINETIC ENERGY", "EXTERNAL WORK"])
+        for tk, ewk in zip(ts, ew):
+            w.writerow([f"{tk:.6f}", f"{ewk:.6f}", f"{0.005 * ewk:.6f}", f"{ewk:.6f}"])
+    intact_vtk.write_text(
+        "# vtk DataFile Version 2.0\nintact\nASCII\nCELL_DATA 4\n"
+        "SCALARS PART_ID int 1\nLOOKUP_TABLE default\n1 2 3 4\n"
+        "SCALARS EROSION_STATUS int 1\nLOOKUP_TABLE default\n1 1 1 1\n",
+        encoding="utf-8",
+    )
+    phys_intact = parse_opencourant_cfrp_results(intact_csv, [intact_vtk], intact_ok, intact_meta)
+    assert phys_intact.separation_idx is None
+    assert phys_intact.summary["deleted_ply_bricks"] == 0
+
+
+def test_cfrp_early_slivers_scheduled_per_delam_stage() -> None:
+    """Early slivers must honor each delamination stage's quota and release on that stage's drop frame."""
+    base = load_composition("t1b_anom_cfrp_delam")
+    dummy_rows = [
+        {"frame": i, "time_sec": i / 30.0, "crosshead_disp_mm": 0.01 * i, "load_kN": 10.0}
+        for i in range(base.total_frames)
+    ]
+
+    # (1) Single-stage recipe with eject_early_slivers=2 must release 2 slivers at delam_drop_frames[0]
+    one_stage_spec = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            failure_rule=replace(
+                base.experiment.failure_rule,
+                delam_stages=(
+                    DelamStage(
+                        trigger_progress=0.65,
+                        stiffness_drop_frac=0.18,
+                        wedge_angle_deg=4.5,
+                        peeled_outer_tows=2,
+                        eject_early_slivers=2,
+                    ),
+                ),
+                free_shard_count=10,
+            ),
+        ),
+    )
+    plan_1 = build_cfrp_burst_plan(
+        one_stage_spec,
+        dummy_rows,
+        delam_drop_frames=[246],
+        tear_start_frame=406,
+        full_sep_frame=408,
+    )
+    rel_1 = [s.release_frame for s in plan_1.shards]
+    assert rel_1.count(246) == 2
+    assert all(rf >= 406 for rf in rel_1[2:])
+
+    # (2) Two-stage recipe with stage0=2, stage1=3 must release 2 at stage0 frame and 3 at stage1 frame
+    two_stage_spec = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            failure_rule=replace(
+                base.experiment.failure_rule,
+                delam_stages=(
+                    DelamStage(
+                        trigger_progress=0.58,
+                        stiffness_drop_frac=0.14,
+                        wedge_angle_deg=4.0,
+                        peeled_outer_tows=2,
+                        eject_early_slivers=2,
+                    ),
+                    DelamStage(
+                        trigger_progress=0.82,
+                        stiffness_drop_frac=0.16,
+                        wedge_angle_deg=6.0,
+                        peeled_outer_tows=2,
+                        eject_early_slivers=3,
+                    ),
+                ),
+                free_shard_count=12,
+            ),
+        ),
+    )
+    plan_2 = build_cfrp_burst_plan(
+        two_stage_spec,
+        dummy_rows,
+        delam_drop_frames=[246, 326],
+        tear_start_frame=406,
+        full_sep_frame=408,
+    )
+    rel_2 = [s.release_frame for s in plan_2.shards]
+    assert rel_2[:2] == [246, 246]
+    assert rel_2[2:5] == [326, 326, 326]
+    assert all(rf >= 406 for rf in rel_2[5:])

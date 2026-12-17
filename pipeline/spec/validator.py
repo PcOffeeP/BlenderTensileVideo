@@ -222,7 +222,7 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     if ac.clamp_state == "未夹紧":
         _check(
             sv.backend == "opencourant",
-            f"Unclamped stick-slip requires backend='opencourant' (Plan B), got {sv.backend!r}",
+            f"Unclamped stick-slip requires backend='opencourant', got {sv.backend!r}",
         )
         _check(
             ac.static_friction_limit_kN is not None and ac.static_friction_limit_kN > 0.0,
@@ -232,7 +232,7 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     elif ms.material_family == "复材" and fr.delam_stages:
         _check(
             sv.backend == "opencourant",
-            f"CFRP delamination requires backend='opencourant' (Plan B), got {sv.backend!r}",
+            f"CFRP delamination requires backend='opencourant', got {sv.backend!r}",
         )
 
     _check(
@@ -316,6 +316,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
         _check(
             tl.final_separation_s is None and fr.progression_steps is None and fr.free_shard_count == 0,
             "Intact specimen cannot have G4, E8, or free_shard_count > 0",
+        )
+        _check(
+            not fr.delam_stages,
+            "Intact specimen (outcome='未呈现破坏') cannot configure delamination damage stages",
         )
         if is_slip_driver or tl.first_event_s is not None:
             eff_first_s = tl.first_event_s if tl.first_event_s is not None else max(tl.load_start_s + 0.5, 2.6)

@@ -1,7 +1,7 @@
 """
 OpenCourant (community continuation of OpenRadioss, AGPLv3) Native ARM64 Explicit FEM Solver.
 
-Implements Plan B explicit mechanisms directly in Docker/OrbStack ARM64 containers
+Implements explicit FEM mechanisms directly in Docker/OrbStack ARM64 containers
 (verified on docker.io/opencourant/opencourant:latest, digest sha256:b3f042fe...e874):
   1. Unclamped Coulomb Stick-Slip & Pullout (`clamp_state == "未夹紧"`):
      - Native /SURF/PART/EXT + /INTER/TYPE7 (Ifric=4 static->dynamic decay, Iform=1)
@@ -698,7 +698,13 @@ def _build_cfrp_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
 
     t_end = 20.0
     t_ramp = 1.5
-    u_max = round(max(2.2, 1.65 * eps_base * L), 4)
+    if fr.outcome == "完全断裂":
+        u_max = round(max(2.2, 1.65 * eps_base * L), 4)
+    else:
+        # Intact CFRP must stay strictly below the lowest ply failure threshold so the solve
+        # genuinely represents an unfractured elastic specimen rather than suppressing failure.
+        min_ply_eps = min(ply_fail_strains)
+        u_max = round(max(0.15, 0.72 * min_ply_eps * L), 4)
     t_grid = np.linspace(0.0, t_end, 41)
     u_grid = _smooth_pull_curve(t_grid, t_start=0.0, t_end=t_end, u_max=u_max, t_ramp=t_ramp)
     pull_pts = [(float(tk), float(uk)) for tk, uk in zip(t_grid, u_grid)]
@@ -850,7 +856,7 @@ def build_opencourant_rad_deck(spec: SampleSpec, *, job_name: str | None = None)
     if ms.material_family == "复材":
         return _build_cfrp_deck(spec, job)
     raise ValueError(
-        f"OpenCourant Plan B handles unclamped stick-slip and CFRP cohesive delamination; "
+        f"OpenCourant solver handles unclamped stick-slip and CFRP cohesive delamination; "
         f"continuum {ms.material_family!r} (clamp={ac.clamp_state!r}) should route to backend='calculix'."
     )
 
@@ -1120,25 +1126,6 @@ def parse_opencourant_cfrp_results(
     if peak_load <= 0.1:
         raise ValueError(f"OpenCourant CFRP peak load too low: {peak_load:.4f} kN")
 
-    # Determine pre-failure segment end strictly from independent mechanical load history (NEVER using KE/IE
-    # to truncate itself!). First true load drop >= 8% relative to running peak after >= 15% of global peak
-    # marks initial ply rupture; otherwise validate all the way through global peak_idx inclusive.
-    pre_failure_end = peak_idx
-    running_peak = 0.0
-    for k in range(2, peak_idx + 1):
-        if load_raw[k] > running_peak:
-            running_peak = float(load_raw[k])
-        elif running_peak >= 0.15 * peak_load and load_raw[k] < 0.92 * running_peak:
-            pre_failure_end = max(1, k - 1)
-            break
-
-    # STRICT quasi-static energy gate on the intact pre-failure loading segment [0 .. pre_failure_end] inclusive
-    pre_energy_gate = validate_quasi_static_energy(
-        ke[: pre_failure_end + 1],
-        ie[: pre_failure_end + 1],
-        max_ratio=sv.max_ke_ie_ratio,
-    )
-
     # Locate sustained complete separation after peak_idx: load must stay <= sep_thresh through the tail
     # (rejects transient zero followed by reloading).
     sep_raw_idx: int | None = None
@@ -1147,17 +1134,49 @@ def parse_opencourant_cfrp_results(
         if load_raw[k] <= sep_thresh and float(np.max(load_raw[k:])) <= sep_thresh:
             sep_raw_idx = k
             break
+
+    # Parse real VTK element erosion counts
+    vtk_snaps = parse_vtk_erosion_series(vtk_paths)
+    final_del_ply = int(vtk_snaps[-1]["deleted_ply_bricks"]) if vtk_snaps else 0
+    final_del_coh = int(vtk_snaps[-1]["deleted_cohesive_bricks"]) if vtk_snaps else 0
+
     if fr.outcome == "完全断裂" and sep_raw_idx is None:
         tail_max = float(np.max(load_raw[peak_idx + 1 :])) if peak_idx + 1 < len(load_raw) else float(load_raw[-1])
         raise ValueError(
             f"OpenCourant CFRP run did not reach sustained complete separation by u_max={u_max}mm "
             f"(end load={load_raw[-1]:.3f} kN, post-peak tail max={tail_max:.3f} kN, peak={peak_load:.3f} kN)"
         )
+    if fr.outcome != "完全断裂" and (
+        sep_raw_idx is not None or final_del_ply > 0 or final_del_coh > 0 or float(load_raw[-1]) < 0.50 * peak_load
+    ):
+        raise ValueError(
+            f"OpenCourant CFRP run exhibited fracture/erosion (sep_raw_idx={sep_raw_idx}, "
+            f"deleted_ply_bricks={final_del_ply}, deleted_cohesive_bricks={final_del_coh}, "
+            f"end_load={load_raw[-1]:.3f} kN vs peak={peak_load:.3f} kN), "
+            f"contradicting requested intact outcome={fr.outcome!r}."
+        )
 
-    # Parse real VTK element erosion counts
-    vtk_snaps = parse_vtk_erosion_series(vtk_paths)
-    final_del_ply = int(vtk_snaps[-1]["deleted_ply_bricks"]) if vtk_snaps else 0
-    final_del_coh = int(vtk_snaps[-1]["deleted_cohesive_bricks"]) if vtk_snaps else 0
+    # Determine pre-failure segment end strictly from independent mechanical load history (NEVER using KE/IE
+    # to truncate itself!). For intact CFRP, validate the full loaded trajectory; for fracturing CFRP, stop
+    # at the first true load drop >= 8% relative to running peak after >= 15% of global peak.
+    if fr.outcome == "完全断裂":
+        pre_failure_end = peak_idx
+        running_peak = 0.0
+        for k in range(2, peak_idx + 1):
+            if load_raw[k] > running_peak:
+                running_peak = float(load_raw[k])
+            elif running_peak >= 0.15 * peak_load and load_raw[k] < 0.92 * running_peak:
+                pre_failure_end = max(1, k - 1)
+                break
+    else:
+        pre_failure_end = len(load_raw) - 1
+
+    # STRICT quasi-static energy gate on the intact pre-failure loading segment [0 .. pre_failure_end] inclusive
+    pre_energy_gate = validate_quasi_static_energy(
+        ke[: pre_failure_end + 1],
+        ie[: pre_failure_end + 1],
+        max_ratio=sv.max_ke_ie_ratio,
+    )
 
     # Assemble clean displacement-domain trajectory aligned with scheduler's multi_tow_rigid contract:
     #   [0 .. n_pre] = pre-rupture loading (preserving real OpenCourant load-displacement & delam drops)
@@ -1515,7 +1534,7 @@ def parse_opencourant_th_csv(th_csv_path: Path, spec: SampleSpec) -> PhysicalTra
 
 
 class OpenCourantSolver:
-    """OrbStack/Docker ARM64 OpenCourant explicit FEM solver (Plan B)."""
+    """OrbStack/Docker ARM64 OpenCourant explicit FEM solver."""
 
     name = "opencourant"
 

@@ -292,15 +292,25 @@ def build_cfrp_burst_plan(
             )
 
     n_shards = rule.free_shard_count
-    early_count = sum(st.eject_early_slivers for st in rule.delam_stages) if len(delam_drop_frames) >= 2 else 0
-    early_count = min(early_count, max(0, n_shards - 4))
-    early_frame = delam_drop_frames[1] if len(delam_drop_frames) >= 2 else tear_f_eff
+    max_early = max(0, n_shards - 4)
+    early_release_frames: list[int] = []
+    for stage_idx, st in enumerate(rule.delam_stages):
+        if stage_idx >= len(delam_drop_frames):
+            break
+        quota = max(0, int(st.eject_early_slivers))
+        for _ in range(quota):
+            if len(early_release_frames) >= max_early:
+                break
+            early_release_frames.append(int(delam_drop_frames[stage_idx]))
+        if len(early_release_frames) >= max_early:
+            break
+    early_count = len(early_release_frames)
 
     base_len, base_w, base_t = rule.splinter_dimensions_mm
     raw_shards: list[ShardSpec] = []
     for s_id in range(n_shards):
         if s_id < early_count:
-            rel_f = early_frame
+            rel_f = early_release_frames[s_id]
             dims = (base_len * 0.65, base_w * 0.75, base_t * 0.78)
             speed = float(rng.uniform(0.45, 0.85))
         else:

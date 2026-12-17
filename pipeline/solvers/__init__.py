@@ -1,4 +1,4 @@
-"""Layer 2 pluggable displacement-domain physics solver registry (Plan B: CalculiX + OpenCourant)."""
+"""Layer 2 pluggable displacement-domain physics solver registry (CalculiX + OpenCourant)."""
 
 from __future__ import annotations
 
