@@ -89,7 +89,7 @@ def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
         if max_strain >= 0.02 or disps[-1] < 0.35 * spec.experiment.apparatus_clamp.embed_length_mm:
             raise AssertionError(f"Unclamped slip invariants failed: max_strain={max_strain}, end_disp={disps[-1]}")
 
-    if pkg.driver_mode == "multi_tow_rigid" and pkg.npz_path.is_file():
+    if pkg.driver_mode in ("multi_tow_rigid", "rigid_slide") and pkg.npz_path.is_file():
         npz_chk = np.load(pkg.npz_path, allow_pickle=False)
         if "frame_jaw_disp_mm" in npz_chk:
             frame_jaw = npz_chk["frame_jaw_disp_mm"]

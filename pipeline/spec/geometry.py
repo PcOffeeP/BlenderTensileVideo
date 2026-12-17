@@ -57,6 +57,34 @@ def evaluate_elastic_bar_from_strain(
     return z_out, sc
 
 
+def evaluate_slip_bar_coords(
+    eps_uni: float,
+    bar_lip_disp_mm: float,
+    s_mm: np.ndarray,
+    free_length_mm: float,
+    gauge_span_mm: tuple[float, float],
+    poisson_ratio: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    1D -> 3D axial displacement for an unclamped slip coupon:
+    - Gauge region [g0, g1] follows exact elastic strain `eps_uni` (matching exported gauge_elong_mm).
+    - Upper shoulder [g1, +L/2] smoothly carries any additional solved grip-zone nodal motion
+      `(bar_lip_disp_mm - free_el)` so the rendered coupon lip at s=+L/2 sits identically at
+      `+L/2 + bar_lip_disp_mm` (making visible jaw-coupon slip equal solved nodal slip).
+    """
+    z_out, sc = evaluate_elastic_bar_from_strain(eps_uni, s_mm, free_length_mm, poisson_ratio)
+    _, free_el = measure_elastic_elongations(eps_uni, free_length_mm, gauge_span_mm)
+    delta_lip = float(bar_lip_disp_mm) - free_el
+    if abs(delta_lip) > 1e-12:
+        half = 0.5 * float(free_length_mm)
+        g1 = float(gauge_span_mm[1])
+        span = max(1e-6, half - g1)
+        t = np.clip((s_mm - g1) / span, 0.0, 1.0)
+        ramp = t * t * (3.0 - 2.0 * t)
+        z_out = z_out + delta_lip * ramp
+    return z_out, sc
+
+
 def measure_elastic_elongations(
     eps_uni: float,
     free_length_mm: float,

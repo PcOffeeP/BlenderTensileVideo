@@ -1014,6 +1014,7 @@ def parse_opencourant_slip_results(
     true_stresses = np.zeros(n, dtype=np.float64)
     slips = np.zeros(n, dtype=np.float64)
     jaw_disps = np.zeros(n, dtype=np.float64)
+    bar_lips = np.zeros(n, dtype=np.float64)
     rem_contacts = np.zeros(n, dtype=np.float64)
     eps_unis = np.zeros(n, dtype=np.float64)
     pulled_flags = np.zeros(n, dtype=np.int64)
@@ -1029,8 +1030,11 @@ def parse_opencourant_slip_results(
         a_rat = (1.0 - nu * e_uni) ** 2
         a_min = a0 * a_rat
         rem = 0.0 if is_out else max(0.0, embed - float(nodal_slip_raw[k]))
+        # Use ONE consistent jaw trajectory (ch - F/k_m) and bar-lip trajectory (jaw - nodal_slip)
+        # so ch - jaw == F/k_m AND jaw - bar_lip == nodal_slip hold simultaneously at every step.
+        jaw_v = float(ch_disps[k]) if is_out else max(0.0, float(ch_disps[k]) - f_k / k_m)
         slip_v = float(ch_disps[k]) if is_out else float(nodal_slip_raw[k])
-        jaw_v = float(ch_disps[k]) if is_out else (slip_v + free_el)
+        bar_lip_v = 0.0 if is_out else max(0.0, jaw_v - slip_v)
 
         gauge_els[k] = g_el
         e_engs[k] = e_eng_act
@@ -1040,6 +1044,7 @@ def parse_opencourant_slip_results(
         true_stresses[k] = (f_k * 1000.0) / max(1e-9, a_min)
         slips[k] = slip_v
         jaw_disps[k] = jaw_v
+        bar_lips[k] = bar_lip_v
         rem_contacts[k] = rem
         eps_unis[k] = e_uni
         pulled_flags[k] = 1 if is_out else 0
@@ -1121,6 +1126,7 @@ def parse_opencourant_slip_results(
         field_arrays={
             "step_slip_mm": slips,
             "step_jaw_disp_mm": jaw_disps,
+            "step_bar_lip_mm": bar_lips,
             "step_rem_contact_mm": rem_contacts,
             "step_eps_uni": eps_unis,
             "step_is_pulled_out": pulled_flags,
@@ -1231,18 +1237,34 @@ def parse_opencourant_cfrp_results(
     is_fractured = fr.outcome == "完全断裂" and sep_raw_idx is not None
     prog_steps = max(1, fr.progression_steps or 1) if is_fractured else 1
 
-    # Choose the pre-rupture endpoint just before final catastrophic collapse
-    pre_end_raw = max(4, (sep_raw_idx - 1) if sep_raw_idx is not None else (len(u_raw) - 1))
-    # Back up to the last step carrying >= 15% peak load so pre-tear frame has genuine load
-    while pre_end_raw > peak_idx and load_raw[pre_end_raw] < 0.15 * peak_load:
-        pre_end_raw -= 1
-    u_pre_end = float(u_raw[pre_end_raw])
-
+    # Choose the pre-rupture endpoint just before final catastrophic collapse.
+    # Under finite machine stiffness k_m, a displacement-controlled monotonic crosshead ch = u + F/k_m
+    # can only traverse reachable equilibrium states (ch_raw >= running_ch_max); skip unreachable
+    # snap-back states so EVERY sampled pre-rupture state (u_k, F_k) is an exact solved state with
+    # ch_k = u_k + F_k / k_m strictly non-decreasing and u_jaw_k = u_k <= u_pre_end < u_sep.
     a0 = ms.area0_mm2
     E0 = ms.elastic_modulus_MPa
     nu = ms.poisson_ratio
     k_m = ac.machine_stiffness_kN_per_mm
     l_free_eff = effective_free_length_mm(ms.free_length_mm)
+
+    raw_limit = (sep_raw_idx - 1) if sep_raw_idx is not None else (len(u_raw) - 1)
+    ch_raw_all = u_raw + load_raw / k_m
+    reachable_idx: list[int] = [0]
+    ch_run_max = float(ch_raw_all[0])
+    for k in range(1, raw_limit + 1):
+        if k > peak_idx and load_raw[k] < 0.15 * peak_load:
+            break
+        if float(ch_raw_all[k]) >= ch_run_max - 1e-12:
+            reachable_idx.append(k)
+            ch_run_max = float(ch_raw_all[k])
+    if len(reachable_idx) < 4:
+        raise ValueError(
+            f"OpenCourant CFRP has fewer than 4 reachable monotonic crosshead equilibrium states "
+            f"at machine_stiffness={k_m} kN/mm for {spec.sample_id!r}."
+        )
+    pre_end_raw = reachable_idx[-1]
+    u_pre_end = float(u_raw[pre_end_raw])
 
     # Detect actual solved pre-collapse load-drop events inside [0 .. pre_end_raw] using
     # local peak-to-trough unloading (>= 2.5% drop from established local peak, >= 8 raw steps apart)
@@ -1273,16 +1295,20 @@ def parse_opencourant_cfrp_results(
                 local_pk = fk
                 local_pk_idx = k
 
-    # Resample pre-rupture OpenCourant response onto n_pre=240 displacement samples
+    # Resample pre-rupture OpenCourant response strictly along reachable equilibrium states (u_eq, f_eq).
+    # Because ch_eq = u_eq + f_eq/k_m is non-decreasing on every interval, linear interpolation of (u, f)
+    # automatically preserves ch_k = u_k + f_k/k_m monotonicity AND exact (u_k, f_k) solved pairing!
     n_pre = 240
-    src_u_pre = u_raw[: pre_end_raw + 1]
-    src_f_pre = load_raw[: pre_end_raw + 1]
+    src_u_pre = u_raw[reachable_idx]
+    src_f_pre = load_raw[reachable_idx]
     u_pre_grid = np.linspace(0.0, u_pre_end, n_pre + 1)
     f_pre_grid = np.interp(u_pre_grid, src_u_pre, src_f_pre)
     f_pre_grid[0] = 0.0
     # Guarantee positive load right before rupture so verify_trajectory_physics pre-fracture invariant holds
     if f_pre_grid[-1] < 0.15 * peak_load:
-        f_pre_grid[-1] = float(load_raw[peak_idx])
+        raise ValueError(
+            f"OpenCourant CFRP pre-rupture endpoint load fell to {f_pre_grid[-1]:.4f} kN (< 15% of peak {peak_load:.3f} kN)."
+        )
 
     # Derive delamination indices strictly from solved OpenCourant pre-peak load drops.
     # Never fabricate synthetic delamination events when the solver produced zero drops!
@@ -1317,16 +1343,10 @@ def parse_opencourant_cfrp_results(
     rupture_step: list[int] = []
     fully_sep: list[int] = []
 
-    # First compute strictly monotonic crosshead displacement across pre-rupture steps, then derive
-    # consistent per-step jaw displacement u_jaw = ch - F / k_m so every step satisfies machine compliance.
-    ch_pre_raw = np.array([float(u_pre_grid[k]) + float(f_pre_grid[k]) / k_m for k in range(n_pre + 1)], dtype=np.float64)
-    ch_pre_mono = np.maximum.accumulate(ch_pre_raw)
-    ch_pre_mono[0] = 0.0
-
     for k in range(n_pre + 1):
-        ch_k = float(ch_pre_mono[k])
+        u_k = float(u_pre_grid[k])
         f_k = float(f_pre_grid[k])
-        u_k = max(0.0, ch_k - f_k / k_m)
+        ch_k = 0.0 if k == 0 else (u_k + f_k / k_m)
         eps_u = u_k / max(1e-9, l_free_eff)
         g_el, _ = measure_elastic_elongations(eps_u, ms.free_length_mm, ms.gauge_span_mm)
         e_eng = g_el / ms.gauge_length_mm
@@ -1392,10 +1412,19 @@ def parse_opencourant_cfrp_results(
                         f"{df + 1}/{prog_steps} (u={u_probe:.6f} mm <= u_sep={u_sep_raw:.6f} mm); "
                         "cannot fabricate empirical loads — reduce progression_steps or refine solver output."
                     )
-                # Recompute crosshead from current interpolated specimen disp + current load compliance
-                # while keeping monotonic crosshead; derive exact consistent jaw disp u_jaw = ch - F / k_m.
-                ch_k = max(disps[-1], u_probe + f_k / k_m)
-                u_jaw_k = max(0.0, ch_k - f_k / k_m)
+                # Under monotonic crosshead control, an intermediate loaded equilibrium state (u_probe, f_k)
+                # is physically reachable ONLY if ch_k = u_probe + f_k/k_m >= previous crosshead. Never detach
+                # jaw displacement from u_probe or place loaded states past u_sep_raw!
+                ch_k = u_probe + f_k / k_m
+                if ch_k < disps[-1] - 1e-9:
+                    raise ValueError(
+                        f"Snap-back instability during CFRP collapse at step {df + 1}/{prog_steps}: "
+                        f"u_probe + F/k_m = {ch_k:.6f} mm < previous crosshead {disps[-1]:.6f} mm "
+                        f"(machine_stiffness={k_m} kN/mm cannot maintain monotonic quasi-static equilibrium "
+                        f"across progression_steps={prog_steps}; use progression_steps=1 for dynamic snap-through "
+                        "or a stiffer load frame)."
+                    )
+                u_jaw_k = u_probe
                 surv_frac = float(np.sum(tow_areas[snap_step > df]))
                 eps_u = u_jaw_k / max(1e-9, l_free_eff)
                 g_el, _ = measure_elastic_elongations(eps_u, ms.free_length_mm, ms.gauge_span_mm)

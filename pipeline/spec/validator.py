@@ -315,6 +315,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             tl.first_event_s is not None and tl.final_separation_s is not None,
             "Complete fracture requires first_event_s and final_separation_s",
         )
+        _check(
+            tl.post_observe_s is not None,
+            "Complete fracture requires non-null post_observe_s",
+        )
         expected_post_s = tl.duration_s - tl.final_separation_s
         _check(
             abs(tl.post_observe_s - expected_post_s) <= 0.10,

@@ -323,8 +323,10 @@ def _schedule_rigid_slide(
     step_out = phys.field_arrays["step_is_pulled_out"]
 
     a0 = ms.area0_mm2
+    k_m = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
     frame_ch = np.zeros(total_frames, dtype=np.float64)
     frame_jaw = np.zeros(total_frames, dtype=np.float64)
+    frame_bar_lip = np.zeros(total_frames, dtype=np.float64)
     frame_eps = np.zeros(total_frames, dtype=np.float64)
     frame_slip = np.zeros(total_frames, dtype=np.float64)
     frame_rem = np.full(total_frames, spec.experiment.apparatus_clamp.embed_length_mm, dtype=np.float64)
@@ -375,11 +377,12 @@ def _schedule_rigid_slide(
 
         eps_i = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
         slip_i = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
-        _, free_el_i = measure_elastic_elongations(eps_i, ms.free_length_mm, ms.gauge_span_mm)
-        jaw_mm = ch_mm if is_out else (slip_i + free_el_i)
+        jaw_mm = ch_mm if is_out else max(0.0, ch_mm - load_kN / k_m)
+        bar_lip_mm = 0.0 if is_out else max(0.0, jaw_mm - slip_i)
 
         frame_ch[i] = ch_mm
         frame_jaw[i] = jaw_mm
+        frame_bar_lip[i] = bar_lip_mm
         frame_eps[i] = eps_i
         frame_slip[i] = slip_i
         frame_rem[i] = 0.0 if is_out else float(np.interp(s_val, src_idx, step_rem))
@@ -407,6 +410,7 @@ def _schedule_rigid_slide(
         "solver_backend": np.array(phys.backend),
         "frame_crosshead_mm": frame_ch,
         "frame_jaw_disp_mm": frame_jaw,
+        "frame_bar_lip_mm": frame_bar_lip,
         "frame_eps_uni": frame_eps,
         "frame_slip_mm": frame_slip,
         "frame_rem_contact_mm": frame_rem,

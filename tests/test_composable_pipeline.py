@@ -941,12 +941,16 @@ def test_field_3d_respects_first_event_s_and_validator_guards_m1_scope(
     # Round-3 regression guard: CFRP 1-step (same frame F413) & 2-step (adjacent F412->F413) brittle snap
     # without pre-delamination must validate, schedule, and pass verify_trajectory_physics.
     cfrp_base = load_composition("t1b_anom_cfrp_delam")
-    for p_steps, ev_s, exp_tear_f in ((1, 13.766667, 413), (2, 13.733333, 412)):
+    for p_steps, km_val, ev_s, exp_tear_f in ((1, 120.0, 13.766667, 413), (2, 2500.0, 13.733333, 412)):
         brittle_cfrp = replace(
             cfrp_base,
             sample_id=f"t1b_cfrp_brittle_{p_steps}step",
             experiment=replace(
                 cfrp_base.experiment,
+                apparatus_clamp=replace(
+                    cfrp_base.experiment.apparatus_clamp,
+                    machine_stiffness_kN_per_mm=km_val,
+                ),
                 failure_rule=replace(
                     cfrp_base.experiment.failure_rule,
                     delam_stages=(),
@@ -1289,10 +1293,19 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     assert s1 != s2
 
     # (6) Surviving area during intermediate CFRP rupture must match tow_grid_partitions() exactly
+    #     (requires a stiff load frame so multi-step collapse stays monotonically reachable without snap-back)
     csv_path, vtk_paths = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, m1, high_ke=False)
-    phys = parse_opencourant_cfrp_results(csv_path, vtk_paths, cfrp, m1)
-    nx_t, ny_t = cfrp.experiment.material_specimen.tow_grid
-    raw_w, raw_t, snap_step = tow_grid_partitions(nx_t, ny_t, cfrp.seed, cfrp.experiment.failure_rule.progression_steps or 1)
+    cfrp_prog3 = replace(
+        cfrp,
+        experiment=replace(
+            cfrp.experiment,
+            apparatus_clamp=replace(cfrp.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2500.0),
+            failure_rule=replace(cfrp.experiment.failure_rule, progression_steps=3),
+        ),
+    )
+    phys = parse_opencourant_cfrp_results(csv_path, vtk_paths, cfrp_prog3, m1)
+    nx_t, ny_t = cfrp_prog3.experiment.material_specimen.tow_grid
+    raw_w, raw_t, snap_step = tow_grid_partitions(nx_t, ny_t, cfrp_prog3.seed, 3)
     tow_areas = np.array([float(raw_w[ix] * raw_t[iy]) for ix in range(nx_t) for iy in range(ny_t)], dtype=np.float64)
     tear_idx = int(phys.summary["tear_start_step_idx"])
     assert phys.local_neck_ratios[tear_idx] == pytest.approx(float(np.sum(tow_areas[snap_step > 0])), abs=1e-6)
@@ -1332,11 +1345,11 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     # (8) Rescheduling CFRP with different first_event_s anchors delam_drop_frames[0] exactly onto first_event_s,
     #     and activated stage count across all frames never exceeds solved drop count (1)
     spec_11s = replace(
-        cfrp,
+        cfrp_prog3,
         production=replace(
-            cfrp.production,
+            cfrp_prog3.production,
             timeline=replace(
-                cfrp.production.timeline,
+                cfrp_prog3.production.timeline,
                 duration_s=28.0,
                 load_start_s=1.4,
                 first_event_s=11.0,
@@ -1352,7 +1365,7 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
     assert int(np.max(npz_11s["frame_active_delam_stage"])) == 1
 
     # (8b) Changing spec.seed on solved CFRP trajectory MUST be rejected (prevents tow_grid_partitions mismatch)
-    cfrp_diff_seed = replace(cfrp, seed=cfrp.seed + 1)
+    cfrp_diff_seed = replace(cfrp_prog3, seed=cfrp_prog3.seed + 1)
     with pytest.raises(ValidationError, match="sample_seed"):
         schedule_render_trajectory(cfrp_diff_seed, phys, tmp_path / "cfrp_diff_seed", plot_checkup=False)
 
@@ -1410,7 +1423,7 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
                     "EXTERNAL WORK": round(float(ew_2d[k]), 6),
                 }
             )
-    phys_2drop = parse_opencourant_cfrp_results(csv_2d, vtk_paths, cfrp, m1)
+    phys_2drop = parse_opencourant_cfrp_results(csv_2d, vtk_paths, cfrp_prog3, m1)
     assert len(phys_2drop.field_arrays["delam_step_indices"]) == 2
 
     for label, ev_s, exp_gap in (
@@ -1421,8 +1434,8 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
         ("tight_406_gap3", 406 / 30.0, 3),
     ):
         sp_case = replace(
-            cfrp,
-            production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=ev_s)),
+            cfrp_prog3,
+            production=replace(cfrp_prog3.production, timeline=replace(cfrp_prog3.production.timeline, first_event_s=ev_s)),
         )
         pkg_case = schedule_render_trajectory(sp_case, phys_2drop, tmp_path / f"cfrp_{label}", plot_checkup=False)
         f1_c, f2_c = pkg_case.summary["delam_drop_frames"]
@@ -1457,8 +1470,8 @@ def test_cloud_p2_cfrp_tow_area_stiffness_solved_delam_anchor_and_slip_ke_gate(t
         assert early_rel == [f2_c]
 
     cfrp_tight = replace(
-        cfrp,
-        production=replace(cfrp.production, timeline=replace(cfrp.production.timeline, first_event_s=407 / 30.0)),
+        cfrp_prog3,
+        production=replace(cfrp_prog3.production, timeline=replace(cfrp_prog3.production.timeline, first_event_s=407 / 30.0)),
     )
     with pytest.raises(ValidationError, match="Cannot schedule 2 CFRP delamination"):
         schedule_render_trajectory(cfrp_tight, phys_2drop, tmp_path / "cfrp_2drop_tight", plot_checkup=False)
@@ -1746,14 +1759,51 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
         encoding="utf-8",
     )
 
-    phys = parse_opencourant_cfrp_results(csv_path, [vtk_path], spec, meta)
-    # Recompute exact raw derivative load array to assert zero empirical load fabrication
+    # Also check snap-back rejection & stiff-machine 3-step exact equilibrium on narrow ~0.016 mm collapse
+    spec_snap_bad = replace(
+        spec,
+        experiment=replace(spec.experiment, failure_rule=replace(spec.experiment.failure_rule, progression_steps=3)),
+    )
+    with pytest.raises(ValueError, match="Snap-back instability"):
+        parse_opencourant_cfrp_results(csv_path, [vtk_path], spec_snap_bad, meta)
+
+    # Default 1-step snap-through on 120 kN/mm passes cleanly with zero loaded states past u_sep
+    phys_1step = parse_opencourant_cfrp_results(csv_path, [vtk_path], spec, meta)
     load_raw = np.maximum(0.0, np.where(du > 1e-8, np.gradient(ext_w) / np.maximum(du, 1e-8), 0.0))
     load_raw[:2] = 0.0
     pk = float(np.max(load_raw))
     pk_i = int(np.argmax(load_raw))
     sep_th = max(0.35, 0.025 * pk)
     sep_i = next(k for k in range(pk_i + 1, len(load_raw)) if load_raw[k] <= sep_th and float(np.max(load_raw[k:])) <= sep_th)
+    u_sep = float(u[sep_i])
+    jaw_1 = phys_1step.field_arrays["step_jaw_disp_mm"]
+    k_m_def = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
+    # Reconstruct reachable monotonic equilibrium branch on k_m=120 to verify exact (u_jaw, F) pairing
+    ch_raw_1 = u + load_raw / k_m_def
+    reach_1 = [0]
+    ch_mx = float(ch_raw_1[0])
+    for k_r in range(1, sep_i):
+        if k_r > pk_i and load_raw[k_r] < 0.15 * pk:
+            break
+        if float(ch_raw_1[k_r]) >= ch_mx - 1e-12:
+            reach_1.append(k_r)
+            ch_mx = float(ch_raw_1[k_r])
+    for k_chk in range(phys_1step.num_steps):
+        if phys_1step.loads_kN[k_chk] > 1e-5:
+            assert float(jaw_1[k_chk]) < u_sep
+            assert abs(float(phys_1step.loads_kN[k_chk]) - float(np.interp(float(jaw_1[k_chk]), u[reach_1], load_raw[reach_1]))) < 1e-3
+        assert abs((float(phys_1step.disps_mm[k_chk]) - float(jaw_1[k_chk])) - float(phys_1step.loads_kN[k_chk]) / k_m_def) < 1e-6
+
+    # Stiff load frame (k_m=2500 kN/mm) sustains monotonic 3-step collapse with exact (u_jaw, F) pairing
+    spec_stiff3 = replace(
+        spec,
+        experiment=replace(
+            spec.experiment,
+            apparatus_clamp=replace(spec.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2500.0),
+            failure_rule=replace(spec.experiment.failure_rule, progression_steps=3),
+        ),
+    )
+    phys = parse_opencourant_cfrp_results(csv_path, [vtk_path], spec_stiff3, meta)
     pre_end = sep_i - 1
     while pre_end > pk_i and load_raw[pre_end] < 0.15 * pk:
         pre_end -= 1
@@ -1764,15 +1814,13 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
     sep_idx = int(phys.separation_idx)
     prog = sep_idx - tear_idx + 1
     assert prog == 3
-    # Crosshead stays monotonic without adding a stale compliance offset past peak, and ch - jaw == F / k_m
-    k_m = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
     step_jaw = phys.field_arrays["step_jaw_disp_mm"]
-    assert abs(float(phys.disps_mm[sep_idx]) - max(float(phys.disps_mm[tear_idx - 1]), float(u[sep_i]))) < 1e-6
     for k_chk in range(tear_idx - 1, sep_idx + 1):
-        assert abs((float(phys.disps_mm[k_chk]) - float(step_jaw[k_chk])) - float(phys.loads_kN[k_chk]) / k_m) < 1e-6
+        assert abs((float(phys.disps_mm[k_chk]) - float(step_jaw[k_chk])) - float(phys.loads_kN[k_chk]) / 2500.0) < 1e-6
     for df in range(prog - 1):
         u_probe = float(u[pre_end]) + ((df + 1) / prog) * u_span
-        assert u_probe < float(u[sep_i])
+        assert u_probe < u_sep
+        assert abs(float(step_jaw[tear_idx + df]) - u_probe) < 1e-6
         expected_f = float(np.interp(u_probe, u, load_raw))
         assert abs(float(phys.loads_kN[tear_idx + df]) - expected_f) < 1e-6
 
@@ -1947,11 +1995,16 @@ def test_unreleased_bullet_shards_excluded_from_active_collision_world() -> None
 
 
 def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> None:
-    """Rendered upper-jaw displacement must exclude load/k_m compliance so visible slip matches exported slip."""
-    from pipeline.spec.geometry import evaluate_elastic_bar_from_strain
+    """
+    Rendered slip kinematics with non-zero bar-lip follow & soft frame (k_m=2.0 kN/mm) must satisfy
+    simultaneously on EVERY frame:
+      (1) ch - jaw == load / k_m (exact machine compliance);
+      (2) visible jaw-vs-coupon-lip slip == frame_slip_mm (exact solved nodal slip);
+      (3) gauge span elongation == exported gauge_elong_mm (exact Hooke's law).
+    """
+    from pipeline.spec.geometry import evaluate_slip_bar_coords
 
     base_slip = load_composition("t1b_anom_unclamped_slip")
-    # Configure a soft 2.0 kN/mm load frame so machine deflection (load / 2.0) is large (>= 2 mm)
     soft_slip = replace(
         base_slip,
         experiment=replace(
@@ -1962,40 +2015,39 @@ def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> Non
     validate_sample(soft_slip)
     _, _, s_meta = build_opencourant_rad_deck(soft_slip)
     slip_csv = tmp_path / "soft_slip.csv"
-    _write_synthetic_slip_th_csv(slip_csv, s_meta, bar_follow_frac_initial=0.0, bar_stick_cap_mm=0.0)
+    # Non-zero bar-lip follow (0.70*u up to 0.40 mm) tests local grip motion + soft frame together!
+    _write_synthetic_slip_th_csv(slip_csv, s_meta, bar_follow_frac_initial=0.70, bar_stick_cap_mm=0.40)
     phys = parse_opencourant_slip_results(slip_csv, soft_slip, s_meta)
     pkg = schedule_render_trajectory(soft_slip, phys, tmp_path / "soft_out", plot_checkup=False)
+    assert verify_trajectory_physics(pkg)["physics_ok"] is True
 
     npz = np.load(pkg.npz_path, allow_pickle=False)
     rows = load_curve_csv_rows(pkg.csv_path)
     ms = soft_slip.experiment.material_specimen
     half_l = 0.5 * ms.free_length_mm
+    g0, g1 = ms.gauge_span_mm
 
     frame_ch = npz["frame_crosshead_mm"]
     frame_jaw = npz["frame_jaw_disp_mm"]
+    frame_bar_lip = npz["frame_bar_lip_mm"]
     frame_slip = npz["frame_slip_mm"]
     frame_eps = npz["frame_eps_uni"]
 
-    # Peak loaded frame must show genuine >= 1.5 mm machine deflection excluded from jaw displacement
     peak_f = int(np.argmax([r["load_kN"] for r in rows]))
-    expected_compliance = rows[peak_f]["load_kN"] / 2.0
-    assert expected_compliance >= 1.5
-    assert abs((frame_ch[peak_f] - frame_jaw[peak_f]) - expected_compliance) < 0.05
+    assert rows[peak_f]["load_kN"] / 2.0 >= 1.5
 
-    # Across ALL frames, visible jaw lip minus deformed coupon lip must equal frame_slip_mm identically
-    jaw_from_channel = compute_rigid_slide_upper_jaw_disp_mm(
-        frame_slip, frame_eps, ms.free_length_mm, ms.gauge_span_mm, frame_jaw
-    )
-    jaw_from_fallback = compute_rigid_slide_upper_jaw_disp_mm(
-        frame_slip, frame_eps, ms.free_length_mm, ms.gauge_span_mm, None
-    )
-    assert np.allclose(jaw_from_channel, jaw_from_fallback, atol=1e-9)
-
-    lip_probe = np.array([half_l], dtype=np.float64)
-    for i in range(soft_slip.total_frames):
-        z_lip, _ = evaluate_elastic_bar_from_strain(float(frame_eps[i]), lip_probe, ms.free_length_mm, ms.poisson_ratio)
-        visible_slip = (half_l + float(jaw_from_channel[i])) - float(z_lip[0])
+    probe_s = np.array([g0, g1, half_l], dtype=np.float64)
+    for i, r in enumerate(rows):
+        # (1) Exact machine compliance across ALL 600 frames
+        assert abs((float(frame_ch[i]) - float(frame_jaw[i])) - float(r["load_kN"]) / 2.0) < 1e-4
+        # (2) Exact visible jaw-lip vs coupon-lip slip AND (3) exact gauge elongation
+        z_p, _ = evaluate_slip_bar_coords(
+            float(frame_eps[i]), float(frame_bar_lip[i]), probe_s, ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+        )
+        visible_slip = (half_l + float(frame_jaw[i])) - float(z_p[2])
+        gauge_elong = (float(z_p[1]) - float(z_p[0])) - (g1 - g0)
         assert abs(visible_slip - float(frame_slip[i])) < 1e-6
+        assert abs(gauge_elong - float(r["gauge_elong_mm"])) < 1e-5
 
 
 def test_cfrp_d4_invariance_compliance_and_whole_zone_site_checks(tmp_path: Path) -> None:
@@ -2009,13 +2061,24 @@ def test_cfrp_d4_invariance_compliance_and_whole_zone_site_checks(tmp_path: Path
     _, _, meta = build_opencourant_rad_deck(base)
     csv_p, vtks = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, meta)
 
-    # (1) D4 must stay identical for progression_steps=3 vs progression_steps=1
-    spec_p1 = replace(
+    # (1) D4 must stay identical for progression_steps=3 vs progression_steps=1 at the same machine stiffness
+    spec_p1_stiff = replace(
         base,
-        experiment=replace(base.experiment, failure_rule=replace(base.experiment.failure_rule, progression_steps=1)),
+        experiment=replace(
+            base.experiment,
+            apparatus_clamp=replace(base.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2500.0),
+            failure_rule=replace(base.experiment.failure_rule, progression_steps=1),
+        ),
     )
-    phys_p3 = parse_opencourant_cfrp_results(csv_p, vtks, base, meta)
-    phys_p1 = parse_opencourant_cfrp_results(csv_p, vtks, spec_p1, meta)
+    spec_p3_stiff = replace(
+        spec_p1_stiff,
+        experiment=replace(
+            spec_p1_stiff.experiment,
+            failure_rule=replace(spec_p1_stiff.experiment.failure_rule, progression_steps=3),
+        ),
+    )
+    phys_p3 = parse_opencourant_cfrp_results(csv_p, vtks, spec_p3_stiff, meta)
+    phys_p1 = parse_opencourant_cfrp_results(csv_p, vtks, spec_p1_stiff, meta)
     assert phys_p3.measured_deformation.min_neck_area_ratio == phys_p1.measured_deformation.min_neck_area_ratio
     assert phys_p3.measured_deformation.min_neck_area_ratio > 0.98
 
@@ -2106,6 +2169,14 @@ def test_slip_nodal_th_drives_onset_and_overrides_and_nonblocking_guards(tmp_pat
         validate_sample(
             replace(metal, production=replace(metal.production, timeline=replace(metal.production.timeline, duration_s=25.0)))
         )
+    with pytest.raises(ValidationError, match="non-null post_observe_s"):
+        validate_sample(
+            replace(metal, production=replace(metal.production, timeline=replace(metal.production.timeline, post_observe_s=None)))
+        )
+    # Intact specimen still permits post_observe_s=None
+    validate_sample(
+        replace(slip, production=replace(slip.production, timeline=replace(slip.production.timeline, post_observe_s=None)))
+    )
 
     # Inactive unclamped friction parameter change on clamped metal must still deduplicate as same physics
     metal_fric = replace(

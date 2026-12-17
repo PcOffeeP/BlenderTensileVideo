@@ -7,7 +7,7 @@
   "crack_init_count": "多处",
   "crack_angle_deg": 0.0,
   "surface_morphology": "参差刚性纤维簇",
-  "progression_steps": 3,
+  "progression_steps": 1,
   "debond_length_mm": 22.0,
   "debond_opening_mm": 2.1,
   "event_order": "分层先于断裂",

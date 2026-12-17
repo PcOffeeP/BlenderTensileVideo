@@ -22,7 +22,11 @@ from pipeline.post_fracture import (
     pose_baked_shards,
 )
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.geometry import evaluate_elastic_bar_from_strain, measure_elastic_elongations
+from pipeline.spec.geometry import (
+    evaluate_elastic_bar_from_strain,
+    evaluate_slip_bar_coords,
+    measure_elastic_elongations,
+)
 from pipeline.studio.builder import MM_TO_BU, StudioRig, add_box
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
@@ -268,6 +272,11 @@ def setup_rigid_slide_actor(
         ms.gauge_span_mm,
         npz["frame_jaw_disp_mm"] if "frame_jaw_disp_mm" in npz else None,
     )
+    frame_bar_lip = (
+        npz["frame_bar_lip_mm"]
+        if "frame_bar_lip_mm" in npz
+        else np.maximum(0.0, frame_jaw - frame_slip)
+    )
     pull_f_raw = int(npz["pullout_frame"])
     pull_f = pull_f_raw if pull_f_raw >= 0 else round(0.8 * spec.total_frames)
 
@@ -311,10 +320,13 @@ def setup_rigid_slide_actor(
         rig.upper_grip.location.z = half_l * MM_TO_BU + jaw_bu
         rig.upper_rod.location.z = rod_base_z + jaw_bu
         eps_i = float(frame_eps[i])
-        z_def, sc = evaluate_elastic_bar_from_strain(eps_i, bar_rest[:, 2], ms.free_length_mm, ms.poisson_ratio)
+        lip_i = float(frame_bar_lip[i])
+        z_def, sc = evaluate_slip_bar_coords(
+            eps_i, lip_i, bar_rest[:, 2], ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+        )
         apply_coords_mm(bar_obj, np.column_stack([bar_rest[:, 0] * sc, bar_rest[:, 1] * sc, z_def]))
-        z_marks, _ = evaluate_elastic_bar_from_strain(
-            eps_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.poisson_ratio
+        z_marks, _ = evaluate_slip_bar_coords(
+            eps_i, lip_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
         )
         if g_low is not None and g_high is not None:
             g_low.location.z = float(z_marks[0]) * MM_TO_BU
