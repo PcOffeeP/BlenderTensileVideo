@@ -22,7 +22,7 @@ from pipeline.post_fracture import (
     pose_baked_shards,
 )
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.geometry import evaluate_elastic_bar_from_strain
+from pipeline.spec.geometry import evaluate_elastic_bar_from_strain, measure_elastic_elongations
 from pipeline.studio.builder import MM_TO_BU, StudioRig, add_box
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
@@ -50,6 +50,28 @@ def resolve_studio_marker_flags(markers: str) -> dict[str, bool]:
     if markers == "双标距线+哑光夹口咬痕带":
         return {"gauge_marks": True, "scuff_band": True}
     raise ValueError(f"Unsupported studio markers option: {markers!r}")
+
+
+def compute_rigid_slide_upper_jaw_disp_mm(
+    frame_slip_mm: np.ndarray,
+    frame_eps_uni: np.ndarray,
+    free_length_mm: float,
+    gauge_span_mm: tuple[float, float],
+    frame_jaw_disp_mm: np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    Return physical upper-jaw displacement (excluding load-frame machine compliance) so visible
+    jaw-vs-coupon slip matches exported `frame_slip_mm` identically at any machine stiffness.
+    """
+    if frame_jaw_disp_mm is not None:
+        return np.asarray(frame_jaw_disp_mm, dtype=np.float64)
+    slip_arr = np.asarray(frame_slip_mm, dtype=np.float64)
+    eps_arr = np.asarray(frame_eps_uni, dtype=np.float64)
+    out = np.empty_like(slip_arr, dtype=np.float64)
+    for idx in range(len(slip_arr)):
+        _, free_el = measure_elastic_elongations(float(eps_arr[idx]), free_length_mm, gauge_span_mm)
+        out[idx] = float(slip_arr[idx]) + free_el
+    return out
 
 
 def compute_field_3d_checkup_indices(total_frames: int, fps: int, final_separation_s: float | None) -> list[int]:
@@ -232,8 +254,15 @@ def setup_rigid_slide_actor(
     ms = spec.experiment.material_specimen
     ac = spec.experiment.apparatus_clamp
     npz = np.load(pkg.npz_path, allow_pickle=False)
-    frame_ch = npz["frame_crosshead_mm"]
     frame_eps = npz["frame_eps_uni"]
+    frame_slip = npz["frame_slip_mm"]
+    frame_jaw = compute_rigid_slide_upper_jaw_disp_mm(
+        frame_slip,
+        frame_eps,
+        ms.free_length_mm,
+        ms.gauge_span_mm,
+        npz["frame_jaw_disp_mm"] if "frame_jaw_disp_mm" in npz else None,
+    )
     pull_f_raw = int(npz["pullout_frame"])
     pull_f = pull_f_raw if pull_f_raw >= 0 else round(0.8 * spec.total_frames)
 
@@ -273,9 +302,9 @@ def setup_rigid_slide_actor(
     rod_base_z = rig.upper_rod.location.z
 
     def set_frame(i: int) -> None:
-        ch_bu = float(frame_ch[i]) * MM_TO_BU
-        rig.upper_grip.location.z = half_l * MM_TO_BU + ch_bu
-        rig.upper_rod.location.z = rod_base_z + ch_bu
+        jaw_bu = float(frame_jaw[i]) * MM_TO_BU
+        rig.upper_grip.location.z = half_l * MM_TO_BU + jaw_bu
+        rig.upper_rod.location.z = rod_base_z + jaw_bu
         eps_i = float(frame_eps[i])
         z_def, sc = evaluate_elastic_bar_from_strain(eps_i, bar_rest[:, 2], ms.free_length_mm, ms.poisson_ratio)
         apply_coords_mm(bar_obj, np.column_stack([bar_rest[:, 0] * sc, bar_rest[:, 1] * sc, z_def]))

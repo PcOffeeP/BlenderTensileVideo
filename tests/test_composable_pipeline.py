@@ -28,8 +28,13 @@ from pipeline.post_fracture import (
     enforce_kinetic_energy_budget,
     evaluate_rigid_cfrp_tow_coords,
 )
+from pipeline.post_fracture.bullet_engine import plan_shard_release_schedule
 from pipeline.presets import list_presets, load_composition
-from pipeline.render.actors import compute_field_3d_checkup_indices, resolve_studio_marker_flags
+from pipeline.render.actors import (
+    compute_field_3d_checkup_indices,
+    compute_rigid_slide_upper_jaw_disp_mm,
+    resolve_studio_marker_flags,
+)
 from pipeline.render.mesh_ops import compute_post_fracture_gauge_z_mm, resolve_preserved_mp4_binding
 from pipeline.solvers import (
     SOLVER_REGISTRY,
@@ -1900,3 +1905,76 @@ def test_merge_render_spec_rejects_stale_experiment_sha256(tmp_path: Path) -> No
     missing_pkg = replace(pkg, summary={k: v for k, v in pkg.summary.items() if k != "experiment_sha256"})
     with pytest.raises(ValidationError, match="experiment_sha256"):
         merge_render_spec(slip, missing_pkg)
+
+
+def test_unreleased_bullet_shards_excluded_from_active_collision_world() -> None:
+    """Staged Bullet shards must stay off collision layer 0 and parked until release while preserving priming."""
+    early = plan_shard_release_schedule(shard_id=0, release_frame=246)
+    burst = plan_shard_release_schedule(shard_id=5, release_frame=411)
+    earliest = plan_shard_release_schedule(shard_id=1, release_frame=2)
+
+    # Unreleased layer (1) must be strictly disjoint from active collision layer (0)
+    assert early["unreleased_collision_layer"] != early["active_collision_layer"]
+    assert burst["f_rel_1b"] == 411
+    assert burst["prime_start_1b"] == 410
+    assert burst["dynamic_start_1b"] == 412
+    # Parked outside simulation volume before velocity priming so early slivers never hit future shards
+    assert burst["park_end_1b"] == 409
+    assert burst["park_loc_bu"][0] >= 50.0 and burst["park_loc_bu"] != early["park_loc_bu"]
+    # Minimum release frame (2) skips parking cleanly while still keeping layer 1 through priming
+    assert earliest["f_rel_1b"] == 2
+    assert earliest["prime_start_1b"] == 1
+    assert earliest["dynamic_start_1b"] == 3
+    assert earliest["park_end_1b"] is None
+
+
+def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> None:
+    """Rendered upper-jaw displacement must exclude load/k_m compliance so visible slip matches exported slip."""
+    from pipeline.spec.geometry import evaluate_elastic_bar_from_strain
+
+    base_slip = load_composition("t1b_anom_unclamped_slip")
+    # Configure a soft 2.0 kN/mm load frame so machine deflection (load / 2.0) is large (>= 2 mm)
+    soft_slip = replace(
+        base_slip,
+        experiment=replace(
+            base_slip.experiment,
+            apparatus_clamp=replace(base_slip.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2.0),
+        ),
+    )
+    validate_sample(soft_slip)
+    _, _, s_meta = build_opencourant_rad_deck(soft_slip)
+    slip_csv = tmp_path / "soft_slip.csv"
+    _write_synthetic_slip_th_csv(slip_csv, s_meta)
+    phys = parse_opencourant_slip_results(slip_csv, soft_slip, s_meta)
+    pkg = schedule_render_trajectory(soft_slip, phys, tmp_path / "soft_out", plot_checkup=False)
+
+    npz = np.load(pkg.npz_path, allow_pickle=False)
+    rows = load_curve_csv_rows(pkg.csv_path)
+    ms = soft_slip.experiment.material_specimen
+    half_l = 0.5 * ms.free_length_mm
+
+    frame_ch = npz["frame_crosshead_mm"]
+    frame_jaw = npz["frame_jaw_disp_mm"]
+    frame_slip = npz["frame_slip_mm"]
+    frame_eps = npz["frame_eps_uni"]
+
+    # Peak loaded frame must show genuine >= 1.5 mm machine deflection excluded from jaw displacement
+    peak_f = int(np.argmax([r["load_kN"] for r in rows]))
+    expected_compliance = rows[peak_f]["load_kN"] / 2.0
+    assert expected_compliance >= 1.5
+    assert abs((frame_ch[peak_f] - frame_jaw[peak_f]) - expected_compliance) < 0.05
+
+    # Across ALL frames, visible jaw lip minus deformed coupon lip must equal frame_slip_mm identically
+    jaw_from_channel = compute_rigid_slide_upper_jaw_disp_mm(
+        frame_slip, frame_eps, ms.free_length_mm, ms.gauge_span_mm, frame_jaw
+    )
+    jaw_from_fallback = compute_rigid_slide_upper_jaw_disp_mm(
+        frame_slip, frame_eps, ms.free_length_mm, ms.gauge_span_mm, None
+    )
+    assert np.allclose(jaw_from_channel, jaw_from_fallback, atol=1e-9)
+
+    lip_probe = np.array([half_l], dtype=np.float64)
+    for i in range(soft_slip.total_frames):
+        z_lip, _ = evaluate_elastic_bar_from_strain(float(frame_eps[i]), lip_probe, ms.free_length_mm, ms.poisson_ratio)
+        visible_slip = (half_l + float(jaw_from_channel[i])) - float(z_lip[0])
+        assert abs(visible_slip - float(frame_slip[i])) < 1e-6

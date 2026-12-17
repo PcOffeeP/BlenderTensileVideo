@@ -21,7 +21,7 @@ import numpy as np
 
 from pipeline.solvers.base import PhysicalTrajectory, ensure_experiment_matches, ensure_solver_compatible
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.geometry import smoothstep
+from pipeline.spec.geometry import measure_elastic_elongations, smoothstep
 from pipeline.spec.validator import ValidationError, validate_sample
 
 CSV_COLUMNS: tuple[str, ...] = (
@@ -324,6 +324,7 @@ def _schedule_rigid_slide(
 
     a0 = ms.area0_mm2
     frame_ch = np.zeros(total_frames, dtype=np.float64)
+    frame_jaw = np.zeros(total_frames, dtype=np.float64)
     frame_eps = np.zeros(total_frames, dtype=np.float64)
     frame_slip = np.zeros(total_frames, dtype=np.float64)
     frame_rem = np.full(total_frames, spec.experiment.apparatus_clamp.embed_length_mm, dtype=np.float64)
@@ -372,9 +373,15 @@ def _schedule_rigid_slide(
         s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
         e_true = math.log(1.0 + max(0.0, e_eng))
 
+        eps_i = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
+        slip_i = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
+        _, free_el_i = measure_elastic_elongations(eps_i, ms.free_length_mm, ms.gauge_span_mm)
+        jaw_mm = ch_mm if is_out else (slip_i + free_el_i)
+
         frame_ch[i] = ch_mm
-        frame_eps[i] = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
-        frame_slip[i] = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
+        frame_jaw[i] = jaw_mm
+        frame_eps[i] = eps_i
+        frame_slip[i] = slip_i
         frame_rem[i] = 0.0 if is_out else float(np.interp(s_val, src_idx, step_rem))
         frame_out[i] = 1 if is_out else 0
 
@@ -399,6 +406,7 @@ def _schedule_rigid_slide(
         "driver_mode": np.array("rigid_slide"),
         "solver_backend": np.array(phys.backend),
         "frame_crosshead_mm": frame_ch,
+        "frame_jaw_disp_mm": frame_jaw,
         "frame_eps_uni": frame_eps,
         "frame_slip_mm": frame_slip,
         "frame_rem_contact_mm": frame_rem,

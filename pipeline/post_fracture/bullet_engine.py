@@ -88,6 +88,30 @@ def _build_shard_mesh(shard: ShardSpec, mat_outer, mat_core):
     return obj
 
 
+def plan_shard_release_schedule(shard_id: int, release_frame: int) -> dict[str, Any]:
+    """
+    Compute 1-based Blender Bullet release schedule excluding unreleased shards from active collision layer 0.
+
+    - Frames [1 .. f_rel_1b]: kinematic=True, collision_collections=[False, True, ...] (layer 1 only;
+      zero collision with active layer-0 shards or passive rig colliders).
+    - Frames [1 .. f_rel_1b - 2] (when f_rel_1b >= 3): also parked far outside the simulation volume.
+    - Frames [f_rel_1b - 1 -> f_rel_1b]: linear kinematic velocity priming across (origin - v*dt -> origin).
+    - Frame f_rel_1b + 1 onward: kinematic=False, collision_collections=[True, False, ...] (enters active layer 0).
+    """
+    f_rel_1b = max(2, int(release_frame))
+    park_end_1b = (f_rel_1b - 2) if f_rel_1b >= 3 else None
+    park_loc_bu = (50.0 + 2.0 * int(shard_id), 50.0, 50.0)
+    return {
+        "f_rel_1b": f_rel_1b,
+        "prime_start_1b": f_rel_1b - 1,
+        "dynamic_start_1b": f_rel_1b + 1,
+        "park_end_1b": park_end_1b,
+        "park_loc_bu": park_loc_bu,
+        "unreleased_collision_layer": 1,
+        "active_collision_layer": 0,
+    }
+
+
 def bake_rigid_shards(
     scene,
     shards: Sequence[ShardSpec],
@@ -137,18 +161,39 @@ def bake_rigid_shards(
             "XYZ",
         )
 
-        f_rel_1b = max(2, sp.release_frame)
+        sched = plan_shard_release_schedule(sp.shard_id, sp.release_frame)
+        f_rel_1b = int(sched["f_rel_1b"])
+        prime_start_1b = int(sched["prime_start_1b"])
+        dyn_start_1b = int(sched["dynamic_start_1b"])
+        park_end_1b = sched["park_end_1b"]
+        park_bu = Vector(sched["park_loc_bu"])
+
         rb.kinematic = True
         rb.keyframe_insert(data_path="kinematic", frame=1)
         rb.keyframe_insert(data_path="kinematic", frame=f_rel_1b)
 
+        # Exclude unreleased shard from active collision layer 0 across [1 .. f_rel_1b] (including velocity priming)
+        # so early slivers never collide with invisible future fragments waiting in the gauge zone.
+        rb.collision_collections[0] = False
+        rb.collision_collections[1] = True
+        rb.keyframe_insert(data_path="collision_collections", index=0, frame=1)
+        rb.keyframe_insert(data_path="collision_collections", index=1, frame=1)
+        rb.keyframe_insert(data_path="collision_collections", index=0, frame=f_rel_1b)
+        rb.keyframe_insert(data_path="collision_collections", index=1, frame=f_rel_1b)
+
+        if park_end_1b is not None:
+            obj.location = park_bu
+            obj.rotation_euler = rot_prev
+            obj.keyframe_insert(data_path="location", frame=1)
+            obj.keyframe_insert(data_path="rotation_euler", frame=1)
+            if park_end_1b > 1:
+                obj.keyframe_insert(data_path="location", frame=park_end_1b)
+                obj.keyframe_insert(data_path="rotation_euler", frame=park_end_1b)
+
         obj.location = c_bu - v_bu_s * dt
         obj.rotation_euler = rot_prev
-        obj.keyframe_insert(data_path="location", frame=1)
-        obj.keyframe_insert(data_path="rotation_euler", frame=1)
-        if f_rel_1b - 1 > 1:
-            obj.keyframe_insert(data_path="location", frame=f_rel_1b - 1)
-            obj.keyframe_insert(data_path="rotation_euler", frame=f_rel_1b - 1)
+        obj.keyframe_insert(data_path="location", frame=prime_start_1b)
+        obj.keyframe_insert(data_path="rotation_euler", frame=prime_start_1b)
 
         obj.location = c_bu
         obj.rotation_euler = rot0
@@ -156,7 +201,11 @@ def bake_rigid_shards(
         obj.keyframe_insert(data_path="rotation_euler", frame=f_rel_1b)
 
         rb.kinematic = False
-        rb.keyframe_insert(data_path="kinematic", frame=f_rel_1b + 1)
+        rb.keyframe_insert(data_path="kinematic", frame=dyn_start_1b)
+        rb.collision_collections[0] = True
+        rb.collision_collections[1] = False
+        rb.keyframe_insert(data_path="collision_collections", index=0, frame=dyn_start_1b)
+        rb.keyframe_insert(data_path="collision_collections", index=1, frame=dyn_start_1b)
         if obj.animation_data and obj.animation_data.action:
             fcurves = getattr(obj.animation_data.action, "fcurves", None)
             if fcurves is not None:
@@ -218,6 +267,7 @@ def bake_rigid_shards(
         "sample_id": sample_id,
         "pre_fracture_load_kN": round(pre_fracture_load_kN, 4),
         "releasable_strain_energy_J": round(releasable_strain_energy_J, 6),
+        "unreleased_shards_excluded_from_collision": True,
         "kinetic_budget_ceiling_J": round(kinetic_budget_ceiling_J, 6),
         "total_splinter_ke_J": round(total_ke, 6),
         "energy_conservation_ok": bool(total_ke <= kinetic_budget_ceiling_J + 1e-9),

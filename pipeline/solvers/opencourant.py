@@ -988,6 +988,7 @@ def parse_opencourant_slip_results(
     true_strains = np.zeros(n, dtype=np.float64)
     true_stresses = np.zeros(n, dtype=np.float64)
     slips = np.zeros(n, dtype=np.float64)
+    jaw_disps = np.zeros(n, dtype=np.float64)
     rem_contacts = np.zeros(n, dtype=np.float64)
     eps_unis = np.zeros(n, dtype=np.float64)
     pulled_flags = np.zeros(n, dtype=np.int64)
@@ -1004,6 +1005,7 @@ def parse_opencourant_slip_results(
         a_min = a0 * a_rat
         rem = 0.0 if is_out else max(0.0, embed + free_el - float(u_jaw[k]))
         slip_v = float(ch_disps[k]) if is_out else max(0.0, float(ch_disps[k]) - free_el - f_k / k_m)
+        jaw_v = float(ch_disps[k]) if is_out else (slip_v + free_el)
 
         gauge_els[k] = g_el
         e_engs[k] = e_eng_act
@@ -1012,6 +1014,7 @@ def parse_opencourant_slip_results(
         true_strains[k] = math.log(1.0 + max(0.0, e_eng_act))
         true_stresses[k] = (f_k * 1000.0) / max(1e-9, a_min)
         slips[k] = slip_v
+        jaw_disps[k] = jaw_v
         rem_contacts[k] = rem
         eps_unis[k] = e_uni
         pulled_flags[k] = 1 if is_out else 0
@@ -1092,6 +1095,7 @@ def parse_opencourant_slip_results(
         measured_deformation=measured,
         field_arrays={
             "step_slip_mm": slips,
+            "step_jaw_disp_mm": jaw_disps,
             "step_rem_contact_mm": rem_contacts,
             "step_eps_uni": eps_unis,
             "step_is_pulled_out": pulled_flags,
