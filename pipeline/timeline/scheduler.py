@@ -21,7 +21,7 @@ import numpy as np
 
 from pipeline.solvers.base import PhysicalTrajectory, ensure_experiment_matches, ensure_solver_compatible
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.geometry import measure_elastic_elongations, smoothstep
+from pipeline.spec.geometry import effective_free_length_mm, measure_elastic_elongations, smoothstep
 from pipeline.spec.validator import ValidationError, validate_sample
 
 CSV_COLUMNS: tuple[str, ...] = (
@@ -517,10 +517,13 @@ def _schedule_multi_tow_rigid(
 
     pre_idx = np.arange(n_pre + 1, dtype=np.float64)
     a0 = ms.area0_mm2
+    k_m = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
+    l_free_eff = effective_free_length_mm(ms.free_length_mm)
     sep_base_disp = float(phys.disps_mm[phys.separation_idx]) if phys.separation_idx is not None else float(phys.disps_mm[-1])
     pre_rate_mm_s = sep_base_disp / max(1e-3, pre_load_frames / fps)
 
     frame_ch = np.zeros(total_frames, dtype=np.float64)
+    frame_jaw = np.zeros(total_frames, dtype=np.float64)
     frame_eps = np.zeros(total_frames, dtype=np.float64)
     frame_delam = np.zeros(total_frames, dtype=np.int64)
     frame_wedge = np.zeros(total_frames, dtype=np.float64)
@@ -582,8 +585,10 @@ def _schedule_multi_tow_rigid(
             else:
                 regime_i = phys.regimes[near]
 
+            jaw_mm = max(0.0, ch_mm - load_kN / k_m)
             frame_ch[i] = ch_mm
-            frame_eps[i] = float(np.interp(s_val, pre_idx, step_eps[: n_pre + 1]))
+            frame_jaw[i] = jaw_mm
+            frame_eps[i] = jaw_mm / max(1e-9, l_free_eff)
             frame_delam[i] = act_stage if delam_drop_frames else int(step_delam[near])
             frame_wedge[i] = open_frac if delam_drop_frames else float(step_wedge[near])
             frame_rupt[i] = -1
@@ -618,8 +623,10 @@ def _schedule_multi_tow_rigid(
             s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
             e_true = math.log(1.0 + max(0.0, e_eng))
 
+            jaw_mm = max(0.0, ch_mm - load_kN / k_m)
             frame_ch[i] = ch_mm
-            frame_eps[i] = float(step_eps[phys_idx])
+            frame_jaw[i] = jaw_mm
+            frame_eps[i] = jaw_mm / max(1e-9, l_free_eff)
             frame_delam[i] = len(delam_drop_frames)
             frame_wedge[i] = 1.0 if delam_drop_frames else 0.0
             frame_rupt[i] = int(step_rupt[phys_idx])
@@ -648,6 +655,7 @@ def _schedule_multi_tow_rigid(
             ch_mm = sep_base_disp + coast
 
             frame_ch[i] = ch_mm
+            frame_jaw[i] = ch_mm
             frame_eps[i] = 0.0
             frame_delam[i] = len(delam_drop_frames)
             frame_wedge[i] = 1.0 if delam_drop_frames else 0.0
@@ -675,6 +683,7 @@ def _schedule_multi_tow_rigid(
         "driver_mode": np.array("multi_tow_rigid"),
         "solver_backend": np.array(phys.backend),
         "frame_crosshead_mm": frame_ch,
+        "frame_jaw_disp_mm": frame_jaw,
         "frame_eps_uni": frame_eps,
         "frame_active_delam_stage": frame_delam,
         "frame_wedge_open_frac": frame_wedge,

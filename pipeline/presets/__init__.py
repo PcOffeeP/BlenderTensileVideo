@@ -11,12 +11,16 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.spec.definitions import PoolKind, SampleSpec, TrackKind
-from pipeline.spec.validator import randomize_studio_for_sample, validate_sample
+from pipeline.spec.validator import ValidationError, randomize_studio_for_sample, validate_sample
 
 PRESETS_ROOT = Path(__file__).resolve().parent
 EXPERIMENT_CATEGORIES = ("material_specimen", "apparatus_clamp", "failure_rule")
 PRODUCTION_CATEGORIES = ("timeline", "studio", "solver")
 ALL_CATEGORIES = (*EXPERIMENT_CATEGORIES, *PRODUCTION_CATEGORIES)
+TOP_LEVEL_OVERRIDE_KEYS = frozenset(
+    {"sample_id", "title_zh", "track", "pool", "archetype", "variant", "seed", "pair_group_id"}
+)
+ALLOWED_OVERRIDE_ROOT_KEYS = TOP_LEVEL_OVERRIDE_KEYS | frozenset({"experiment", "production", *ALL_CATEGORIES})
 
 
 def list_presets() -> dict[str, list[str]]:
@@ -80,6 +84,22 @@ def compose_sample(
         "solver": solver,
     }
     ov = overrides or {}
+    unknown_keys = sorted(set(ov.keys()) - ALLOWED_OVERRIDE_ROOT_KEYS)
+    if unknown_keys:
+        raise ValidationError(
+            f"Unsupported top-level override key(s): {unknown_keys}; "
+            f"allowed: {sorted(ALLOWED_OVERRIDE_ROOT_KEYS)}"
+        )
+
+    eff_sample_id = str(ov["sample_id"]) if "sample_id" in ov else sample_id
+    eff_title_zh = str(ov["title_zh"]) if "title_zh" in ov else title_zh
+    eff_track: TrackKind = ov["track"] if "track" in ov else track
+    eff_pool: PoolKind = ov["pool"] if "pool" in ov else ("val" if eff_track == "1B" else "train")
+    eff_archetype = str(ov["archetype"]) if "archetype" in ov else archetype
+    eff_variant = str(ov["variant"]) if "variant" in ov else variant
+    eff_seed = int(ov["seed"]) if "seed" in ov else int(seed)
+    eff_pair_group_id = ov["pair_group_id"] if "pair_group_id" in ov else pair_group_id
+
     exp_ov = ov.get("experiment") or {}
     prod_ov = ov.get("production") or {}
 
@@ -102,14 +122,14 @@ def compose_sample(
         prod_dict[cat] = blk
 
     assembled: dict[str, Any] = {
-        "sample_id": sample_id,
-        "title_zh": title_zh,
-        "track": track,
-        "pool": pool,
-        "archetype": archetype,
-        "variant": variant,
-        "seed": seed,
-        "pair_group_id": pair_group_id,
+        "sample_id": eff_sample_id,
+        "title_zh": eff_title_zh,
+        "track": eff_track,
+        "pool": eff_pool,
+        "archetype": eff_archetype,
+        "variant": eff_variant,
+        "seed": eff_seed,
+        "pair_group_id": eff_pair_group_id,
         "experiment": exp_dict,
         "production": prod_dict,
     }
@@ -119,7 +139,7 @@ def compose_sample(
             spec,
             production=replace(
                 spec.production,
-                studio=randomize_studio_for_sample(spec.production.studio, seed=seed, pool=pool),
+                studio=randomize_studio_for_sample(spec.production.studio, seed=eff_seed, pool=eff_pool),
             ),
         )
     if validate:

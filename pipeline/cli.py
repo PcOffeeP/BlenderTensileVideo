@@ -72,6 +72,9 @@ def merge_render_spec(requested_spec: SampleSpec, pkg: RenderTrajectory) -> Samp
         requested_spec.sample_id != solved.sample_id
         or requested_spec.track != solved.track
         or requested_spec.pool != solved.pool
+        or requested_spec.archetype != solved.archetype
+        or requested_spec.variant != solved.variant
+        or requested_spec.pair_group_id != solved.pair_group_id
         or requested_spec.seed != solved.seed
         or requested_spec.experiment != solved.experiment
         or requested_spec.production.timeline != solved.production.timeline
@@ -79,7 +82,7 @@ def merge_render_spec(requested_spec: SampleSpec, pkg: RenderTrajectory) -> Samp
     )
     if physics_or_timeline_changed:
         raise ValidationError(
-            f"Experiment, timeline, solver, or seed changed relative to RenderTrajectory for {solved.sample_id!r}; "
+            f"Sample identity, experiment, timeline, solver, or seed changed relative to RenderTrajectory for {solved.sample_id!r}; "
             "re-run `solve` or `schedule` before `render` / `sync-video`."
         )
     expected_exp_sha = experiment_physics_fingerprint(requested_spec.experiment)

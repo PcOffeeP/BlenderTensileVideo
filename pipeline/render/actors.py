@@ -74,6 +74,11 @@ def compute_rigid_slide_upper_jaw_disp_mm(
     return out
 
 
+def assign_cfrp_tick_side(z_mark_mm: float, z_break_mm: float) -> str:
+    """Assign a CFRP gauge tick mark to the intact half ('lower' or 'upper') that physically contains it."""
+    return "lower" if float(z_mark_mm) <= float(z_break_mm) else "upper"
+
+
 def compute_field_3d_checkup_indices(total_frames: int, fps: int, final_separation_s: float | None) -> list[int]:
     """Compute bounded visual checkup frame indices for both fractured and intact field_3d trajectories."""
     max_f = max(0, int(total_frames) - 1)
@@ -338,6 +343,7 @@ def setup_multi_tow_rigid_actor(
     npz = np.load(pkg.npz_path, allow_pickle=False)
 
     frame_ch = npz["frame_crosshead_mm"]
+    frame_jaw = npz["frame_jaw_disp_mm"] if "frame_jaw_disp_mm" in npz else None
     frame_eps = npz["frame_eps_uni"]
     frame_delam = npz["frame_active_delam_stage"]
     frame_wedge = npz["frame_wedge_open_frac"]
@@ -358,6 +364,7 @@ def setup_multi_tow_rigid_actor(
             wedge_open_frac=float(frame_wedge[i]),
             rupture_step_reached=int(frame_rupt[i]),
             fully_separated=bool(frame_sep[i] > 0),
+            jaw_disp_mm=float(frame_jaw[i]) if frame_jaw is not None else None,
         )
         for i in range(spec.total_frames)
     ]
@@ -396,7 +403,10 @@ def setup_multi_tow_rigid_actor(
             xc, yc = 0.5 * (xb[0] + xb[1]), 0.5 * (yb[0] + yb[1])
             t_low = add_box(f"TickLow_{tow.tow_idx:02d}", (tw_bu, ty_bu, 0.0040), mat=rig.materials["ink_light"], bevel=0.0, col=rig.collection)
             t_high = add_box(f"TickHigh_{tow.tow_idx:02d}", (tw_bu, ty_bu, 0.0040), mat=rig.materials["ink_light"], bevel=0.0, col=rig.collection)
-            ticks = [(t_low, xc, yc, g0, "lower"), (t_high, xc, yc, g1, "upper")]
+            ticks = [
+                (t_low, xc, yc, g0, assign_cfrp_tick_side(g0, tow.z_break_mm)),
+                (t_high, xc, yc, g1, assign_cfrp_tick_side(g1, tow.z_break_mm)),
+            ]
         tow_actors.append((tow, obj_full, rest_full, obj_low, rest_low, obj_high, rest_high, ticks))
 
     tray_z_mm = -half_l - embed - 17.0

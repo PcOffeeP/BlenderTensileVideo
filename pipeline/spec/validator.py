@@ -16,6 +16,7 @@ from .definitions import (
     StudioCameraSpec,
     experiment_physics_fingerprint,
 )
+from .geometry import compute_cfrp_tow_break_z_mm
 
 TRAIN_MACHINE_ASSETS = frozenset({"train_wide_slate_dual_col", "train_single_col_cantilever"})
 VAL_MACHINE_ASSETS = frozenset({"val_compact_charcoal_portal"})
@@ -229,7 +230,7 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             )
 
     _check(sv.timeout_sec > 0, f"Solver timeout_sec must be > 0, got {sv.timeout_sec}")
-    _check(0.0 < sv.max_ke_ie_ratio <= 0.10, f"Solver max_ke_ie_ratio must lie in (0, 0.10], got {sv.max_ke_ie_ratio}")
+    _check(0.0 < sv.max_ke_ie_ratio <= 0.05, f"Solver max_ke_ie_ratio must lie in (0, 0.05], got {sv.max_ke_ie_ratio}")
     _check(1 <= sv.mpi_ranks <= 8, f"Solver mpi_ranks must lie in [1, 8] to avoid MPI spin-lock contention, got {sv.mpi_ranks}")
     if sv.backend == "opencourant":
         _check(
@@ -291,9 +292,34 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             f"Fracture site_class={fr.site_class!r} contradicts site_coord_mm={fr.site_coord_mm} "
             f"for gauge_span_mm={ms.gauge_span_mm} (classified as {expected_site_class!r})",
         )
+        if ms.material_family == "复材":
+            z_breaks = compute_cfrp_tow_break_z_mm(
+                ms.tow_grid[0],
+                ms.tow_grid[1],
+                spec.seed,
+                ms.free_length_mm,
+                fr.site_coord_mm,
+                fr.bristle_stagger_mm,
+            )
+            tow_classes = {
+                classify_fracture_site_mm(float(zb), ms.gauge_span_mm, ms.free_length_mm)
+                for zb in z_breaks
+            }
+            _check(
+                tow_classes == {fr.site_class},
+                f"CFRP fracture zone spans [{float(z_breaks.min()):.3f}, {float(z_breaks.max()):.3f}] mm "
+                f"(classes={sorted(tow_classes)}), crossing out of configured site_class={fr.site_class!r} "
+                f"for gauge_span_mm={ms.gauge_span_mm}",
+            )
         _check(
             tl.first_event_s is not None and tl.final_separation_s is not None,
             "Complete fracture requires first_event_s and final_separation_s",
+        )
+        expected_post_s = tl.duration_s - tl.final_separation_s
+        _check(
+            abs(tl.post_observe_s - expected_post_s) <= 0.10,
+            f"Timeline post_observe_s ({tl.post_observe_s:.4f}s) must match duration_s - final_separation_s "
+            f"({expected_post_s:.4f}s) within 0.10s",
         )
         _check(
             fr.progression_steps is not None and fr.progression_steps >= 1,

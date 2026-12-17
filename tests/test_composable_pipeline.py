@@ -31,6 +31,7 @@ from pipeline.post_fracture import (
 from pipeline.post_fracture.bullet_engine import plan_shard_release_schedule
 from pipeline.presets import list_presets, load_composition
 from pipeline.render.actors import (
+    assign_cfrp_tick_side,
     compute_field_3d_checkup_indices,
     compute_rigid_slide_upper_jaw_disp_mm,
     resolve_studio_marker_flags,
@@ -79,8 +80,14 @@ from pipeline.verify import build_downstream_timeline_entry, verify_trajectory_p
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _write_synthetic_slip_th_csv(path: Path, deck_meta: dict) -> None:
-    """Synthesize a realistic 31-column th_to_csv_linuxa64 file matching probe2_slip output."""
+def _write_synthetic_slip_th_csv(
+    path: Path,
+    deck_meta: dict,
+    *,
+    bar_follow_frac_initial: float = 0.20,
+    bar_stick_cap_mm: float = 0.15,
+) -> None:
+    """Synthesize a realistic 33-column th_to_csv_linuxa64 file matching OpenCourant slip + /TH/NODE/3 output."""
     t_clamp = float(deck_meta["t_clamp"])
     t_end = float(deck_meta["t_end"])
     t_ramp = float(deck_meta["t_ramp"])
@@ -119,6 +126,8 @@ def _write_synthetic_slip_th_csv(path: Path, deck_meta: dict) -> None:
         "Grip_Contact_Force                       1 Grip_Specimen_StickSlip_Contact          var 28",
         "Grip_Contact_Force                       1 Grip_Specimen_StickSlip_Contact          var 29",
         "Bar_Top_Disp                             428 Bar_Top                                  var 30",
+        "Slip_Lip_Nodes                           363 Bar_Lip                                  var 31",
+        "Slip_Lip_Nodes                           623 Jaw_Lip                                  var 32",
     ]
     n = 331
     t = np.linspace(0.0, t_end, n)
@@ -141,6 +150,8 @@ def _write_synthetic_slip_th_csv(path: Path, deck_meta: dict) -> None:
             fz[k] = 0.0
     imp_z = -np.cumsum(fz) * dt
     fc = np.cumsum(fz * np.gradient(u))
+    # Simulate non-zero end-of-clamping nodal Z offset (-0.16 mm) so baseline subtraction is always exercised
+    bar_clamp_offset = -0.16
 
     with path.open("w", encoding="utf-8", newline="") as fp:
         w = csv.DictWriter(fp, fieldnames=cols)
@@ -154,6 +165,9 @@ def _write_synthetic_slip_th_csv(path: Path, deck_meta: dict) -> None:
             row["FRICTIONAL CONTACT ENERGY"] = round(float(fc[k]), 6)
             row[cols[29]] = round(float(imp_z[k]), 6)
             row[cols[30]] = round(0.01 * float(fz[k]), 6)
+            bar_rel = min(bar_stick_cap_mm, bar_follow_frac_initial * float(u[k])) if t[k] > t_clamp else 0.0
+            row[cols[31]] = round(bar_clamp_offset * min(1.0, float(t[k]) / max(1e-6, t_clamp)) + bar_rel, 6)
+            row[cols[32]] = round(float(u[k]), 6)
             w.writerow(row)
 
 
@@ -1750,8 +1764,12 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
     sep_idx = int(phys.separation_idx)
     prog = sep_idx - tear_idx + 1
     assert prog == 3
-    # Displacement must stay strictly bounded by real collapse span (no overshoot past separation)
-    assert abs((phys.disps_mm[sep_idx] - phys.disps_mm[tear_idx - 1]) - u_span) < 1e-6
+    # Crosshead stays monotonic without adding a stale compliance offset past peak, and ch - jaw == F / k_m
+    k_m = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
+    step_jaw = phys.field_arrays["step_jaw_disp_mm"]
+    assert abs(float(phys.disps_mm[sep_idx]) - max(float(phys.disps_mm[tear_idx - 1]), float(u[sep_i]))) < 1e-6
+    for k_chk in range(tear_idx - 1, sep_idx + 1):
+        assert abs((float(phys.disps_mm[k_chk]) - float(step_jaw[k_chk])) - float(phys.loads_kN[k_chk]) / k_m) < 1e-6
     for df in range(prog - 1):
         u_probe = float(u[pre_end]) + ((df + 1) / prog) * u_span
         assert u_probe < float(u[sep_i])
@@ -1944,7 +1962,7 @@ def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> Non
     validate_sample(soft_slip)
     _, _, s_meta = build_opencourant_rad_deck(soft_slip)
     slip_csv = tmp_path / "soft_slip.csv"
-    _write_synthetic_slip_th_csv(slip_csv, s_meta)
+    _write_synthetic_slip_th_csv(slip_csv, s_meta, bar_follow_frac_initial=0.0, bar_stick_cap_mm=0.0)
     phys = parse_opencourant_slip_results(slip_csv, soft_slip, s_meta)
     pkg = schedule_render_trajectory(soft_slip, phys, tmp_path / "soft_out", plot_checkup=False)
 
@@ -1978,3 +1996,137 @@ def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> Non
         z_lip, _ = evaluate_elastic_bar_from_strain(float(frame_eps[i]), lip_probe, ms.free_length_mm, ms.poisson_ratio)
         visible_slip = (half_l + float(jaw_from_channel[i])) - float(z_lip[0])
         assert abs(visible_slip - float(frame_slip[i])) < 1e-6
+
+
+def test_cfrp_d4_invariance_compliance_and_whole_zone_site_checks(tmp_path: Path) -> None:
+    """
+    Regression suite for:
+    (1) A07 D4 min_neck_area_ratio invariant to progression_steps (excludes post-fracture residual ligament);
+    (2) A07 exact per-frame machine compliance ch - jaw == F / k_m across collapse & low k_m;
+    (3) A07 whole-fracture-zone site_class validation & tick-mark half assignment.
+    """
+    base = load_composition("t1b_anom_cfrp_delam")
+    _, _, meta = build_opencourant_rad_deck(base)
+    csv_p, vtks = _write_synthetic_cfrp_th_csv_and_vtk(tmp_path, meta)
+
+    # (1) D4 must stay identical for progression_steps=3 vs progression_steps=1
+    spec_p1 = replace(
+        base,
+        experiment=replace(base.experiment, failure_rule=replace(base.experiment.failure_rule, progression_steps=1)),
+    )
+    phys_p3 = parse_opencourant_cfrp_results(csv_p, vtks, base, meta)
+    phys_p1 = parse_opencourant_cfrp_results(csv_p, vtks, spec_p1, meta)
+    assert phys_p3.measured_deformation.min_neck_area_ratio == phys_p1.measured_deformation.min_neck_area_ratio
+    assert phys_p3.measured_deformation.min_neck_area_ratio > 0.98
+
+    # (2) Machine compliance ch - jaw == F / k_m holds across all frames for both default 120 kN/mm and soft 2 kN/mm
+    for km in (120.0, 2.0):
+        spec_km = replace(
+            base,
+            experiment=replace(
+                base.experiment,
+                apparatus_clamp=replace(base.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=km),
+            ),
+        )
+        phys_km = parse_opencourant_cfrp_results(csv_p, vtks, spec_km, meta)
+        pkg_km = schedule_render_trajectory(spec_km, phys_km, tmp_path / f"cfrp_km_{int(km)}", plot_checkup=False)
+        assert verify_trajectory_physics(pkg_km)["physics_ok"] is True
+        npz_km = np.load(pkg_km.npz_path, allow_pickle=False)
+        rows_km = load_curve_csv_rows(pkg_km.csv_path)
+        jaw_km = npz_km["frame_jaw_disp_mm"]
+        for i_f, r in enumerate(rows_km):
+            assert abs((r["crosshead_disp_mm"] - float(jaw_km[i_f])) - r["load_kN"] / km) < 1e-4
+
+    # (3) Whole-fracture-zone site_class rejects center=20mm when staggered tows cross gauge boundary ±25mm
+    crossing = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            failure_rule=replace(base.experiment.failure_rule, site_coord_mm=20.0, site_class="标距内"),
+        ),
+    )
+    with pytest.raises(ValidationError, match="crossing out of configured site_class"):
+        validate_sample(crossing)
+
+    # Valid off-gauge fracture (center=+36mm, all tows in (25, 46)) passes validation
+    off_pos = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            failure_rule=replace(base.experiment.failure_rule, site_coord_mm=36.0, site_class="标距外非根部"),
+        ),
+    )
+    validate_sample(off_pos)
+
+    # (4) Tick-mark half assignment for positive off-gauge, negative off-gauge, and in-gauge breaks
+    g0, g1 = base.experiment.material_specimen.gauge_span_mm
+    assert (assign_cfrp_tick_side(g0, 36.0), assign_cfrp_tick_side(g1, 36.0)) == ("lower", "lower")
+    assert (assign_cfrp_tick_side(g0, -36.0), assign_cfrp_tick_side(g1, -36.0)) == ("upper", "upper")
+    assert (assign_cfrp_tick_side(g0, 0.0), assign_cfrp_tick_side(g1, 0.0)) == ("lower", "upper")
+
+
+def test_slip_nodal_th_drives_onset_and_overrides_and_nonblocking_guards(tmp_path: Path) -> None:
+    """
+    Regression suite for:
+    (1) A11 slip onset & remaining contact follow solved /TH/NODE/3 Bar_Lip/Jaw_Lip nodal DZ;
+    (2) load_composition applies top-level sample_id/seed overrides & rejects unknown keys;
+    (3) NON-BLOCKING guards: max_ke_ie_ratio <= 0.05, post_observe_s consistency, identity merge guard, inactive friction dedup.
+    """
+    slip = load_composition("t1b_anom_unclamped_slip")
+    starter, _, s_meta = build_opencourant_rad_deck(slip)
+    assert "/TH/NODE/3" in starter and "Bar_Lip" in starter and "Jaw_Lip" in starter
+
+    # High initial bar-lip follow (0.85 * u up to 0.50 mm) delays true nodal slip relative to raw jaw pull
+    csv_fast = tmp_path / "slip_fast.csv"
+    csv_slow = tmp_path / "slip_slow.csv"
+    _write_synthetic_slip_th_csv(csv_fast, s_meta, bar_follow_frac_initial=0.10, bar_stick_cap_mm=0.05)
+    _write_synthetic_slip_th_csv(csv_slow, s_meta, bar_follow_frac_initial=0.85, bar_stick_cap_mm=0.50)
+    phys_fast = parse_opencourant_slip_results(csv_fast, slip, s_meta)
+    phys_slow = parse_opencourant_slip_results(csv_slow, slip, s_meta)
+    assert int(phys_slow.first_event_idx) > int(phys_fast.first_event_idx)
+    assert phys_slow.field_arrays["step_rem_contact_mm"][int(phys_fast.first_event_idx)] > phys_fast.field_arrays["step_rem_contact_mm"][int(phys_fast.first_event_idx)]
+
+    # Top-level overrides in load_composition derive a new sample without clobbering original sample_id
+    derived = load_composition(
+        "t1b_anom_cfrp_delam",
+        overrides={"sample_id": "t1b_derived_cfrp_01", "seed": 900000099},
+    )
+    assert derived.sample_id == "t1b_derived_cfrp_01"
+    assert derived.seed == 900000099
+    with pytest.raises(ValidationError, match="Unsupported top-level override"):
+        load_composition("t1b_anom_cfrp_delam", overrides={"nonexistent_key": 123})
+
+    # Tightened max_ke_ie_ratio <= 0.05 & G5 post_observe_s guard
+    metal = load_composition("t1a_metal_ductile_fea")
+    with pytest.raises(ValidationError, match="max_ke_ie_ratio"):
+        validate_sample(
+            replace(metal, production=replace(metal.production, solver=replace(metal.production.solver, max_ke_ie_ratio=0.08)))
+        )
+    with pytest.raises(ValidationError, match="post_observe_s"):
+        validate_sample(
+            replace(metal, production=replace(metal.production, timeline=replace(metal.production.timeline, duration_s=25.0)))
+        )
+
+    # Inactive unclamped friction parameter change on clamped metal must still deduplicate as same physics
+    metal_fric = replace(
+        metal,
+        sample_id="vtrain_metal_fake_fric",
+        track="2",
+        seed=200001055,
+        experiment=replace(
+            metal.experiment,
+            apparatus_clamp=replace(metal.experiment.apparatus_clamp, kinetic_friction_ratio=0.42),
+        ),
+        production=replace(
+            metal.production,
+            studio=randomize_studio_for_sample(metal.production.studio, seed=200001055, pool="train"),
+        ),
+    )
+    assert experiment_physics_fingerprint(metal.experiment) == experiment_physics_fingerprint(metal_fric.experiment)
+    with pytest.raises(ValidationError, match="Duplicate physical experiment"):
+        validate_batch_diversity([metal, metal_fric])
+
+    # merge_render_spec must reject variant / archetype mismatch
+    pkg_slip = schedule_render_trajectory(slip, phys_fast, tmp_path / "slip_id_guard", plot_checkup=False)
+    with pytest.raises(ValidationError, match="Sample identity"):
+        merge_render_spec(replace(slip, variant="neg"), pkg_slip)

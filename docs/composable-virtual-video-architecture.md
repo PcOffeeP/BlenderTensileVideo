@@ -57,12 +57,16 @@ python3 -m pipeline solve --composition t1a_metal_ductile_fea --out-dir _work/mo
 python3 -m pipeline solve --composition t1b_anom_unclamped_slip --out-dir _work/modular-pipeline
 python3 -m pipeline solve --composition t1b_anom_cfrp_delam --out-dir _work/modular-pipeline
 
-# 阶段 1B：零重算物理，直接按新时间轴重排视频帧数与起断时刻
+# 阶段 1B：零重算物理，直接按新时间轴重排视频帧数与起断时刻（后续 render/sync-video 传同一 --overrides）
 python3 -m pipeline schedule --composition t1b_anom_cfrp_delam \
   --overrides '{"production":{"timeline":{"duration_s":25.0,"final_separation_s":18.0,"post_observe_s":7.0}}}' \
   --out-dir _work/modular-pipeline
 
 # 阶段 2 & 3：无头 Blender 5.2.1 渲染完整 MP4 与 1600x720 同步动态红点曲线核验片
-python3 -m pipeline render --composition t1b_anom_cfrp_delam --out-dir _work/modular-pipeline --video
-python3 -m pipeline sync-video --composition t1b_anom_cfrp_delam --out-dir _work/modular-pipeline
+python3 -m pipeline render --composition t1b_anom_cfrp_delam \
+  --overrides '{"production":{"timeline":{"duration_s":25.0,"final_separation_s":18.0,"post_observe_s":7.0}}}' \
+  --out-dir _work/modular-pipeline --video
+python3 -m pipeline sync-video --composition t1b_anom_cfrp_delam \
+  --overrides '{"production":{"timeline":{"duration_s":25.0,"final_separation_s":18.0,"post_observe_s":7.0}}}' \
+  --out-dir _work/modular-pipeline
 ```

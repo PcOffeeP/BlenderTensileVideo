@@ -130,3 +130,26 @@ def tow_grid_partitions(
                 snap_step[dists[n_total - prog + k_step][1]] = k_step
     assert set(int(x) for x in snap_step) == set(range(prog))
     return raw_w, raw_t, snap_step
+
+
+def compute_cfrp_tow_break_z_mm(
+    nx_tows: int,
+    ny_tows: int,
+    seed: int,
+    free_length_mm: float,
+    site_coord_mm: float,
+    bristle_stagger_mm: float,
+) -> np.ndarray:
+    """
+    Deterministic per-tow fracture break Z coordinates (mm) shared identically by
+    Layer 1 validator, Layer 3B cfrp_bristle, and Layer 4C audit so whole-zone site_class
+    and tick-mark half assignment always match the exact rendered break geometry.
+    """
+    rng = np.random.default_rng(int(seed) + 7919)
+    half_free = 0.5 * float(free_length_mm)
+    n_total = int(nx_tows) * int(ny_tows)
+    out = np.empty(n_total, dtype=np.float64)
+    for idx in range(n_total):
+        dz = float(rng.uniform(-float(bristle_stagger_mm), float(bristle_stagger_mm)))
+        out[idx] = max(-half_free + 10.0, min(half_free - 10.0, float(site_coord_mm) + dz))
+    return out

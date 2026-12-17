@@ -322,13 +322,27 @@ def _canonicalize_fingerprint_value(val: Any) -> Any:
 
 def experiment_physics_fingerprint(experiment: ExperimentSpec) -> str:
     """
-    Canonical SHA-256 fingerprint of pure physical experiment parameters (ignoring preset_id labels
-    and JSON int-vs-float notation differences).
+    Canonical SHA-256 fingerprint of effective physical experiment parameters (ignoring preset_id labels,
+    JSON int-vs-float notation differences, and inactive mechanism fields such as unclamped friction
+    on normally clamped specimens).
     Used by batch diversity gates to block 'same physics + swapped background/duration' duplicate videos.
     """
     payload = _canonicalize_fingerprint_value(asdict(experiment))
     for section in ("material_specimen", "apparatus_clamp", "failure_rule"):
         payload[section].pop("preset_id", None)
+    # Strip inactive mechanism parameters so tweaking unused knobs cannot fake physics diversity
+    if experiment.apparatus_clamp.clamp_state != "未夹紧":
+        payload["apparatus_clamp"].pop("static_friction_limit_kN", None)
+        payload["apparatus_clamp"].pop("kinetic_friction_ratio", None)
+    if experiment.material_specimen.material_family != "复材":
+        payload["material_specimen"].pop("tow_grid", None)
+        payload["failure_rule"].pop("delam_stages", None)
+        payload["failure_rule"].pop("debond_length_mm", None)
+        payload["failure_rule"].pop("bristle_stagger_mm", None)
+        payload["failure_rule"].pop("bristle_splay_deg_max", None)
+    if experiment.failure_rule.free_shard_count == 0:
+        payload["failure_rule"].pop("splinter_dimensions_mm", None)
+        payload["failure_rule"].pop("eta_ke_max", None)
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

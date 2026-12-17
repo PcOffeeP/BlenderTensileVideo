@@ -14,7 +14,11 @@ from typing import Any
 import numpy as np
 
 from pipeline.spec.definitions import SampleSpec
-from pipeline.spec.geometry import evaluate_elastic_bar_from_strain, tow_grid_partitions
+from pipeline.spec.geometry import (
+    compute_cfrp_tow_break_z_mm,
+    evaluate_elastic_bar_from_strain,
+    tow_grid_partitions,
+)
 
 from .energy_budget import (
     ShardSpec,
@@ -32,6 +36,7 @@ class CFRPFrameKinematics:
     wedge_open_frac: float
     rupture_step_reached: int
     fully_separated: bool
+    jaw_disp_mm: float | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,8 @@ def compute_clamped_cfrp_upper_jaw_disp_mm(
     free_length_mm: float,
     poisson_ratio: float,
 ) -> float:
+    if fr.jaw_disp_mm is not None:
+        return float(fr.jaw_disp_mm)
     if fr.fully_separated:
         return fr.crosshead_disp_mm
     half_l = 0.5 * free_length_mm
@@ -262,13 +269,21 @@ def build_cfrp_burst_plan(
         elif rank < stage2_quota:
             tier_map[(ix, iy)] = 2
 
+    rng = np.random.default_rng(spec.seed + 7920)
+    z_breaks = compute_cfrp_tow_break_z_mm(
+        nx_tows,
+        ny_tows,
+        spec.seed,
+        ms.free_length_mm,
+        z_site,
+        rule.bristle_stagger_mm,
+    )
     tows: list[BristleStubPlan] = []
     for ix in range(nx_tows):
         for iy in range(ny_tows):
             idx = ix * ny_tows + iy
             step_ord = 0 if prog == 1 else min(prog - 1, int(snap_orders[idx]))
-            dz = float(rng.uniform(-rule.bristle_stagger_mm, rule.bristle_stagger_mm))
-            z_brk = max(-half_free + 10.0, min(half_free - 10.0, z_site + dz))
+            z_brk = float(z_breaks[idx])
             out_x = -1.0 if (ix < cx) else (1.0 if ix > cx else float(rng.choice([-0.4, 0.4])))
             out_y = -1.0 if (iy < cy) else (1.0 if iy > cy else float(rng.choice([-0.4, 0.4])))
             splay_mag = float(rng.uniform(0.25, 1.0)) * rule.bristle_splay_deg_max

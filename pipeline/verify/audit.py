@@ -10,7 +10,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from pipeline.spec.definitions import SampleSpec
+from pipeline.spec.geometry import compute_cfrp_tow_break_z_mm
 from pipeline.spec.validator import classify_fracture_site_mm, validate_sample
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
@@ -85,6 +88,19 @@ def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
         max_strain = max(r["extensometer_strain"] for r in rows)
         if max_strain >= 0.02 or disps[-1] < 0.35 * spec.experiment.apparatus_clamp.embed_length_mm:
             raise AssertionError(f"Unclamped slip invariants failed: max_strain={max_strain}, end_disp={disps[-1]}")
+
+    if pkg.driver_mode == "multi_tow_rigid" and pkg.npz_path.is_file():
+        npz_chk = np.load(pkg.npz_path, allow_pickle=False)
+        if "frame_jaw_disp_mm" in npz_chk:
+            frame_jaw = npz_chk["frame_jaw_disp_mm"]
+            k_m = float(spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm)
+            for idx_f, r in enumerate(rows):
+                expected_diff = float(r["load_kN"]) / k_m
+                actual_diff = float(r["crosshead_disp_mm"]) - float(frame_jaw[idx_f])
+                if abs(actual_diff - expected_diff) > 1e-3:
+                    raise AssertionError(
+                        f"Machine compliance mismatch at frame {idx_f}: ch-jaw={actual_diff:.6f}mm != F/k_m={expected_diff:.6f}mm"
+                    )
 
     # Enforce quasi-static energy ratio ceiling recorded in summary against current solver spec
     req_ke_ie = float(spec.production.solver.max_ke_ie_ratio)
@@ -216,6 +232,25 @@ def build_downstream_timeline_entry(
                 f"(gauge_span_mm={ms.gauge_span_mm}), contradicting configured site_class={fr.site_class!r} "
                 f"for {spec.sample_id!r}."
             )
+        if ms.material_family == "复材":
+            z_breaks = compute_cfrp_tow_break_z_mm(
+                ms.tow_grid[0],
+                ms.tow_grid[1],
+                spec.seed,
+                ms.free_length_mm,
+                fr.site_coord_mm,
+                fr.bristle_stagger_mm,
+            )
+            tow_classes = {
+                classify_fracture_site_mm(float(zb), ms.gauge_span_mm, ms.free_length_mm)
+                for zb in z_breaks
+            }
+            if tow_classes != {fr.site_class}:
+                raise ValueError(
+                    f"CFRP fracture zone [{float(z_breaks.min()):.3f}, {float(z_breaks.max()):.3f}]mm "
+                    f"(classes={sorted(tow_classes)}) crosses out of configured site_class={fr.site_class!r} "
+                    f"for {spec.sample_id!r}."
+                )
     cuts = sorted({0, len(pts_table) // 2, *([f_pre, f_post] if f_post is not None else []), len(pts_table) - 1})
 
     return {

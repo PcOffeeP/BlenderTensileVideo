@@ -296,6 +296,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     bot_nodes: list[int] = []
     bar_contact_nodes: list[int] = []
     bar_top_mid_node = -1
+    bar_lip_node = -1
 
     for iz, zv in enumerate(zs):
         for iy, yv in enumerate(ys):
@@ -308,6 +309,8 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                     bar_contact_nodes.append(nid)
                 if iz == nz and ix == nx // 2 and iy == ny // 2:
                     bar_top_mid_node = nid
+                if iz == nz_free and ix == nx // 2 and iy == 0:
+                    bar_lip_node = nid
                 nid += 1
 
     bar_elems: list[tuple[int, ...]] = []
@@ -341,8 +344,10 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     jaw_front_elems: list[tuple[int, ...]] = []
     jaw_back_elems: list[tuple[int, ...]] = []
 
-    def add_jaw(y_inner: float, y_outer: float, elem_list: list[tuple[int, ...]], node_list: list[int]) -> None:
-        nonlocal nid, eid
+    jaw_lip_node = -1
+
+    def add_jaw(y_inner: float, y_outer: float, elem_list: list[tuple[int, ...]], node_list: list[int], *, capture_lip: bool = False) -> None:
+        nonlocal nid, eid, jaw_lip_node
         jmap: dict[tuple[int, int, int], int] = {}
         y_vals = [y_outer, y_inner] if y_outer < y_inner else [y_inner, y_outer]
         for iz, zv in enumerate(j_zs):
@@ -351,6 +356,8 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                     nodes.append((nid, float(xv), float(yv), float(zv)))
                     jmap[(ix, iy, iz)] = nid
                     node_list.append(nid)
+                    if capture_lip and iz == 0 and ix == jaw_nx // 2 and abs(yv - y_inner) < 1e-6:
+                        jaw_lip_node = nid
                     nid += 1
         for iz in range(jaw_nz):
             for ix in range(jaw_nx):
@@ -369,7 +376,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                 )
                 eid += 1
 
-    add_jaw(-0.5 * T - gap_y, -0.5 * T - gap_y - jaw_thick, jaw_front_elems, jaw_front_nodes)
+    add_jaw(-0.5 * T - gap_y, -0.5 * T - gap_y - jaw_thick, jaw_front_elems, jaw_front_nodes, capture_lip=True)
     add_jaw(+0.5 * T + gap_y, +0.5 * T + gap_y + jaw_thick, jaw_back_elems, jaw_back_nodes)
 
     front_master = nid
@@ -527,6 +534,11 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "Bar_Top_Disp",
         "DZ",
         _fmt_i(bar_top_mid_node) + "          Bar_Top",
+        "/TH/NODE/3",
+        "Slip_Lip_Nodes",
+        "DZ",
+        f"{bar_lip_node:10d}{0:10d}Bar_Lip",
+        f"{jaw_lip_node:10d}{0:10d}Jaw_Lip",
         "/END",
     ]
     starter = "\n".join(lines) + "\n"
@@ -561,6 +573,8 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "z_upper_jaw_lip_mm": round(z_jaw_bot, 4),
         "z_bar_top_mm": round(z_bar_top, 4),
         "z_jaw_top_mm": round(z_jaw_top, 4),
+        "bar_lip_node_id": int(bar_lip_node),
+        "jaw_lip_node_id": int(jaw_lip_node),
     }
     return starter, engine, meta
 
@@ -925,18 +939,29 @@ def parse_opencourant_slip_results(
         raise ValueError(f"Expected 6 /TH/INTER/1 columns in {th_csv_path}, found {len(inter_cols)}")
     imp_z = np.array([float(r[inter_cols[5]]) for r in rows], dtype=np.float64)
 
+    # Locate /TH/NODE/3 solved nodal Z displacements for Bar_Lip and Jaw_Lip (baseline-subtracted at t_clamp)
+    bar_lip_cols = [c for c in cols if "Bar_Lip" in c]
+    jaw_lip_cols = [c for c in cols if "Jaw_Lip" in c]
+    if not bar_lip_cols or not jaw_lip_cols:
+        raise ValueError(
+            f"Expected /TH/NODE/3 'Bar_Lip' and 'Jaw_Lip' DZ columns in {th_csv_path} to measure "
+            "true solved jaw-vs-specimen relative slip directly from FEM nodal motion."
+        )
+    bar_lip_dz_all = np.array([float(r[bar_lip_cols[0]]) for r in rows], dtype=np.float64)
+    jaw_lip_dz_all = np.array([float(r[jaw_lip_cols[0]]) for r in rows], dtype=np.float64)
+
     t_clamp = float(deck_meta["t_clamp"])
-    t_end = float(deck_meta["t_end"])
-    t_ramp = float(deck_meta["t_ramp"])
-    u_pull = float(deck_meta["u_pull"])
-    u_jaw_all = _smooth_pull_curve(t, t_start=t_clamp, t_end=t_end, u_max=u_pull, t_ramp=t_ramp)
 
     # Instantaneous axial contact force from impulse time derivative: F_z(t) = -d(impulse_z)/dt (kN)
     fz_all = np.maximum(0.0, -np.gradient(imp_z, t))
 
-    # Keep only the active pull phase (t >= t_clamp) and anchor disp=0 at start of pull
+    # Keep only the active pull phase (t >= t_clamp) and subtract end-of-clamping nodal baselines
     mask = t >= t_clamp - 1e-9
-    u_jaw = u_jaw_all[mask]
+    bar_lip_pull = bar_lip_dz_all[mask]
+    jaw_lip_pull = jaw_lip_dz_all[mask]
+    bar_lip_rel = bar_lip_pull - float(bar_lip_pull[0])
+    u_jaw = np.maximum(0.0, jaw_lip_pull - float(jaw_lip_pull[0]))
+    nodal_slip_raw = np.maximum(0.0, u_jaw - bar_lip_rel)
     loads_raw = fz_all[mask]
     ke_pull = ke[mask]
     ie_pull = ie[mask]
@@ -1003,8 +1028,8 @@ def parse_opencourant_slip_results(
         e_eng_act = g_el / ms.gauge_length_mm
         a_rat = (1.0 - nu * e_uni) ** 2
         a_min = a0 * a_rat
-        rem = 0.0 if is_out else max(0.0, embed + free_el - float(u_jaw[k]))
-        slip_v = float(ch_disps[k]) if is_out else max(0.0, float(ch_disps[k]) - free_el - f_k / k_m)
+        rem = 0.0 if is_out else max(0.0, embed - float(nodal_slip_raw[k]))
+        slip_v = float(ch_disps[k]) if is_out else float(nodal_slip_raw[k])
         jaw_v = float(ch_disps[k]) if is_out else (slip_v + free_el)
 
         gauge_els[k] = g_el
@@ -1276,6 +1301,7 @@ def parse_opencourant_cfrp_results(
                 delam_prog_indices.append(mapped_idx)
 
     disps: list[float] = []
+    jaw_disps: list[float] = []
     loads: list[float] = []
     gauge_els: list[float] = []
     e_engs: list[float] = []
@@ -1291,10 +1317,16 @@ def parse_opencourant_cfrp_results(
     rupture_step: list[int] = []
     fully_sep: list[int] = []
 
+    # First compute strictly monotonic crosshead displacement across pre-rupture steps, then derive
+    # consistent per-step jaw displacement u_jaw = ch - F / k_m so every step satisfies machine compliance.
+    ch_pre_raw = np.array([float(u_pre_grid[k]) + float(f_pre_grid[k]) / k_m for k in range(n_pre + 1)], dtype=np.float64)
+    ch_pre_mono = np.maximum.accumulate(ch_pre_raw)
+    ch_pre_mono[0] = 0.0
+
     for k in range(n_pre + 1):
-        u_k = float(u_pre_grid[k])
+        ch_k = float(ch_pre_mono[k])
         f_k = float(f_pre_grid[k])
-        ch_k = u_k + f_k / k_m
+        u_k = max(0.0, ch_k - f_k / k_m)
         eps_u = u_k / max(1e-9, l_free_eff)
         g_el, _ = measure_elastic_elongations(eps_u, ms.free_length_mm, ms.gauge_span_mm)
         e_eng = g_el / ms.gauge_length_mm
@@ -1313,6 +1345,7 @@ def parse_opencourant_cfrp_results(
                 reg = "delam_drop" if (k - k_tr) <= 4 else "delam_reload"
 
         disps.append(ch_k)
+        jaw_disps.append(u_k)
         loads.append(f_k)
         gauge_els.append(g_el)
         e_engs.append(e_eng)
@@ -1328,10 +1361,6 @@ def parse_opencourant_cfrp_results(
         rupture_step.append(-1)
         fully_sep.append(0)
 
-    # Enforce monotonic crosshead displacement across pre-rupture segment
-    disps_pre_arr = np.maximum.accumulate(np.array(disps, dtype=np.float64))
-    disps = disps_pre_arr.tolist()
-
     tear_start_idx: int | None = None
     sep_idx: int | None = None
     if is_fractured and sep_raw_idx is not None:
@@ -1345,7 +1374,6 @@ def parse_opencourant_cfrp_results(
         )
 
         tear_start_idx = len(disps)
-        last_ch = disps[-1]
         u_sep_raw = float(u_raw[sep_raw_idx])
         u_collapse_span = u_sep_raw - u_pre_end
         if u_collapse_span <= 1e-6:
@@ -1355,9 +1383,8 @@ def parse_opencourant_cfrp_results(
             )
         for df in range(prog_steps):
             frac_d = (df + 1) / prog_steps
-            ch_k = last_ch + frac_d * u_collapse_span
+            u_probe = u_pre_end + frac_d * u_collapse_span
             if df < prog_steps - 1:
-                u_probe = u_pre_end + frac_d * u_collapse_span
                 f_k = float(np.interp(u_probe, u_raw, load_raw))
                 if f_k <= 1e-5:
                     raise ValueError(
@@ -1365,8 +1392,12 @@ def parse_opencourant_cfrp_results(
                         f"{df + 1}/{prog_steps} (u={u_probe:.6f} mm <= u_sep={u_sep_raw:.6f} mm); "
                         "cannot fabricate empirical loads — reduce progression_steps or refine solver output."
                     )
+                # Recompute crosshead from current interpolated specimen disp + current load compliance
+                # while keeping monotonic crosshead; derive exact consistent jaw disp u_jaw = ch - F / k_m.
+                ch_k = max(disps[-1], u_probe + f_k / k_m)
+                u_jaw_k = max(0.0, ch_k - f_k / k_m)
                 surv_frac = float(np.sum(tow_areas[snap_step > df]))
-                eps_u = u_probe / max(1e-9, l_free_eff)
+                eps_u = u_jaw_k / max(1e-9, l_free_eff)
                 g_el, _ = measure_elastic_elongations(eps_u, ms.free_length_mm, ms.gauge_span_mm)
                 e_eng = g_el / ms.gauge_length_mm
                 a_plate = a0 * ((1.0 - nu * eps_u) ** 2)
@@ -1375,6 +1406,7 @@ def parse_opencourant_cfrp_results(
                 s_true = (f_k * 1000.0) / max(1e-9, a_surv)
 
                 disps.append(ch_k)
+                jaw_disps.append(u_jaw_k)
                 loads.append(f_k)
                 gauge_els.append(g_el)
                 e_engs.append(e_eng)
@@ -1391,7 +1423,9 @@ def parse_opencourant_cfrp_results(
                 fully_sep.append(0)
             else:
                 sep_idx = len(disps)
+                ch_k = max(disps[-1], u_sep_raw)
                 disps.append(ch_k)
+                jaw_disps.append(ch_k)
                 loads.append(0.0)
                 gauge_els.append(0.0)
                 e_engs.append(0.0)
@@ -1410,8 +1444,12 @@ def parse_opencourant_cfrp_results(
     loads_arr = np.array(loads, dtype=np.float64)
     e_engs_arr = np.array(e_engs, dtype=np.float64)
     min_areas_arr = np.array(min_areas, dtype=np.float64)
-    pre_mask = loads_arr > 1e-5
-    min_a_pre = float(np.min(min_areas_arr[pre_mask])) if np.any(pre_mask) else 1.0
+    # D4 (min_neck_area_ratio) must measure intact full-section material necking ONLY (never post-fracture
+    # residual surviving-tow area fractions), so it remains invariant to progression_steps.
+    intact_loads = loads_arr[: n_pre + 1]
+    intact_areas = min_areas_arr[: n_pre + 1]
+    pre_mask = intact_loads > 1e-5
+    min_a_pre = float(np.min(intact_areas[pre_mask])) if np.any(pre_mask) else 1.0
 
     post_ke_peak = float(np.max(ke[pre_failure_end + 1 :])) if pre_failure_end + 1 < len(ke) else 0.0
     ie_peak = float(np.max(ie)) if len(ie) else 1.0
@@ -1464,6 +1502,7 @@ def parse_opencourant_cfrp_results(
         separation_idx=sep_idx,
         measured_deformation=measured,
         field_arrays={
+            "step_jaw_disp_mm": np.array(jaw_disps, dtype=np.float64),
             "step_eps_uni": np.array(eps_unis, dtype=np.float64),
             "step_active_delam_stage": np.array(active_delam, dtype=np.int64),
             "step_wedge_open_frac": np.array(wedge_open, dtype=np.float64),
