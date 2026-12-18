@@ -70,7 +70,10 @@ def deform(rest, levels, w, edges, face):
         xyz[:, k] += a * (1 - frac) + b * frac
         xyz[-15:, k] = rest[-15:, k] + face[:, j]
     rings = xyz.reshape(-1, 15, 3)
-    if np.min(np.diff(rings[:, :, 2], axis=0)) <= 0 or np.min(np.diff(xyz[:, 0].reshape(-1, 5), axis=1)) <= 0:
+    if (
+        np.min(np.diff(rings[:, :, 2], axis=0)) <= 0
+        or np.min(np.diff(xyz[:, 0].reshape(-1, 5), axis=1)) <= 0
+    ):
         raise ValueError("Fold in deformed steel")
     return xyz
 
@@ -125,7 +128,45 @@ def measure(bar, state, i):
     return result + [normal]
 
 
-def render(out, check, macro):
+def flat_finish(rig, length):
+    """Fixed surface texture on the die and witness band for the microscope view."""
+    import bpy
+
+    die = bpy.data.objects["Val_UpperGrip_WedgeDie_F"].active_material.node_tree
+    tex = die.nodes.new("ShaderNodeTexCoord")
+    noise = die.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 275
+    noise.inputs["Detail"].default_value = 4
+    ramp = die.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color = (0.026, 0.031, 0.036, 1)
+    ramp.color_ramp.elements[1].color = (0.099, 0.115, 0.135, 1)
+    die.links.new(tex.outputs["Generated"], noise.inputs["Vector"])
+    die.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    die.links.new(ramp.outputs["Color"], die.nodes.get("Principled BSDF").inputs["Base Color"])
+    steel = {n.type: n for n in rig.materials["steel"].node_tree.nodes}
+    steel["MAPPING"].inputs["Scale"].default_value = (146, 12, 8)
+    steel["BUMP"].inputs["Strength"].default_value = 0.015
+    scuff = {n.type: n for n in rig.materials["scuff"].node_tree.nodes}
+    scuff["TEX_WAVE"].inputs["Scale"].default_value = 6.283185 * length / (20 * 0.72)
+    scuff["TEX_WAVE"].inputs["Distortion"].default_value = 0.68
+    ramp = scuff["VALTORGB"].color_ramp
+    ramp.elements[0].position = 0.06
+    ramp.elements[1].position = 0.20
+    ramp.elements[0].color = (0.095, 0.103, 0.119, 1)
+    ramp.elements[1].color = (0.22, 0.235, 0.25, 1)
+    nt = rig.materials["scuff"].node_tree
+    rough = nt.nodes.new("ShaderNodeTexNoise")
+    rough.inputs["Scale"].default_value = 260
+    tint = nt.nodes.new("ShaderNodeMixRGB")
+    tint.blend_type = "MULTIPLY"
+    tint.inputs[0].default_value = 0.65
+    nt.links.new(scuff["TEX_COORD"].outputs["Generated"], rough.inputs["Vector"])
+    nt.links.new(rough.outputs["Fac"], tint.inputs[2])
+    nt.links.new(scuff["VALTORGB"].outputs["Color"], tint.inputs[1])
+    nt.links.new(tint.outputs[0], scuff["BSDF_PRINCIPLED"].inputs["Base Color"])
+
+
+def render(out, check, macro, locked=False):
     import bpy
 
     spec = SampleSpec.from_json(out / "studio.json")
@@ -134,16 +175,27 @@ def render(out, check, macro):
     rig = build_isolated_studio(scene, spec)
     cam = rig.camera
     cam.location = rig.cam_target + (cam.location - rig.cam_target) * 0.765
-    if macro:
+    if macro and spec.sample_id in ("flat_a", "flat_b"):
+        from mathutils import Vector
+
+        target = Vector((0.048, -0.02, 0.555))
+        cam.location = target + Vector((-0.18, -2.80, -0.016))
+        cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+        cam.data.lens = 880.0
+    elif macro:
         cam.location.z += 0.54
         cam.data.lens *= 7.5
         scene.render.resolution_x, scene.render.resolution_y = 512, 384
     finish(rig)
-    state = dict(np.load(out / "motion.npz"))
+    motion = "locked.npz" if locked else "motion.npz"
+    state = dict(np.load(out / motion))
     levels = state["levels"]
+    if spec.sample_id in ("flat_a", "flat_b"):
+        flat_finish(rig, levels[-1] + 71)
+        scene.view_settings.exposure -= 0.40
     obj, rest = specimen(rig, ms.width_mm, ms.thickness_mm, levels)
     rod = rig.upper_rod.location.z
-    views = "detail" if macro else "full"
+    views = "locked" if locked else ("detail" if macro else "full")
     frames = out / (views + ("_check" if check else "_frames"))
     frames.mkdir(exist_ok=True)
     records = []
@@ -155,7 +207,7 @@ def render(out, check, macro):
         apply_coords_mm(obj, xyz)
         bpy.context.view_layer.update()
         records.append(measure(obj, state, i))
-        if check and i not in (0, len(state["step"]) // 2, len(state["step"]) - 1):
+        if check and i not in (0, 60, 61, len(state["step"]) - 1):
             continue
         png = frames / f"frame_{i:04d}.png"
         if not check and i and step == state["step"][i - 1]:
@@ -176,5 +228,6 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--macro", action="store_true")
+    parser.add_argument("--locked", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
-    render(args.out, args.check, args.macro)
+    render(args.out, args.check or args.locked, args.macro or args.locked, args.locked)
