@@ -2316,11 +2316,11 @@ def test_a11_loss_recoil_then_geometric_exit(tmp_path: Path, mode: str) -> None:
     assert verify_trajectory_physics(pkg)["physics_ok"]
     summary = pkg.summary
     start, zero, clear = (summary[k] for k in ("slip_onset_frame", "unload_frame", "pullout_frame"))
-    assert clear - zero == 3
     if mode == "sudden":
-        assert clear - start == 5
+        assert 2 <= zero - start <= 4  # Loss of grip remains abrupt.
+        assert clear - zero > spec.production.timeline.fps
     else:
-        assert clear - start > 100
+        assert clear - zero == 3 and clear - start > 100
     curve = load_curve_csv_rows(pkg.csv_path)
     end = summary["travel_end_frame"]
     ch = np.array([r["crosshead_disp_mm"] for r in curve])
@@ -2336,6 +2336,27 @@ def test_a11_loss_recoil_then_geometric_exit(tmp_path: Path, mode: str) -> None:
     data = dict(np.load(pkg.npz_path))
     assert data["frame_tip_mm"][zero] > data["frame_tip_mm"][zero+1] > data["frame_tip_mm"][clear]
     assert data["frame_rem_contact_mm"][zero] == 0 and not data["frame_is_pulled_out"][zero]
+    if mode == "sudden":
+        assert summary["max_crosshead_disp_mm"] == phys.summary["max_crosshead_disp_mm"]
+        assert summary["rendered_max_crosshead_disp_mm"] == max(ch) < summary["max_crosshead_disp_mm"]
+        jaw = data["frame_jaw_disp_mm"]
+        assert np.abs(np.diff(jaw)).max() <= 0.4
+        assert jaw[zero + 3] - jaw[zero] < 1.0
+        assert np.all(np.diff(jaw[clear:end + 1], n=2) < 0)
+        assert np.ptp(np.diff(jaw[zero + 1:clear + 1])) < 1e-6
+        fast = replace(spec.production.timeline, coasting_duration_s=0.25)
+        with pytest.raises(ValidationError, match="jaw speed"):
+            schedule_render_trajectory(replace(spec, production=replace(spec.production, timeline=fast)),
+                                       phys, tmp_path / "too_fast", plot_checkup=False)
+        # Regression: moving most of the embed in two frames must fail even
+        # if the slip and crosshead channels have been changed in lockstep.
+        for key in ("frame_jaw_disp_mm", "frame_crosshead_mm", "frame_slip_mm"):
+            data[key][zero + 2] += 7.5
+        np.savez(pkg.npz_path, **data)
+        with pytest.raises(AssertionError, match="jaw speed"):
+            verify_trajectory_physics(pkg)
+        for key in ("frame_jaw_disp_mm", "frame_crosshead_mm", "frame_slip_mm"):
+            data[key][zero + 2] -= 7.5
     data["frame_tip_mm"][clear] += 5.0
     np.savez(pkg.npz_path, **data)
     with pytest.raises(AssertionError, match="recoil|Tip geometry"):

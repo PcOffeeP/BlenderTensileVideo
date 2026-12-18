@@ -17,6 +17,7 @@ from pipeline.spec.geometry import compute_cfrp_tow_break_z_mm
 from pipeline.spec.validator import classify_fracture_site_mm, validate_sample
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
+    SUDDEN_JAW_SPEED_LIMIT_MM_S,
     compute_spec_digest,
     compute_trajectory_digest,
     load_curve_csv_rows,
@@ -45,7 +46,7 @@ def _verify_slip_release(pkg: RenderTrajectory, rows: list[dict[str, Any]], data
     clear = pkg.summary["pullout_frame"]
     end = pkg.summary["travel_end_frame"]
     tl = pkg.populated_spec.production.timeline
-    if not (0 < onset < loss < clear < end < len(rows) - 1 and clear - loss == 3
+    if not (0 < onset < loss < clear < end < len(rows) - 1
             and end - clear == round(tl.coasting_duration_s * tl.fps)):
         raise AssertionError("Invalid slip release event order")
     jaw, lip, tip = (data[key] for key in ("frame_jaw_disp_mm", "frame_bar_lip_mm", "frame_tip_mm"))
@@ -56,10 +57,16 @@ def _verify_slip_release(pkg: RenderTrajectory, rows: list[dict[str, Any]], data
         raise AssertionError("Missing or nonfinite slip samples")
     if not np.allclose(jaw - lip, slip, rtol=0, atol=1e-7) or max(slip[:onset]) >= 0.05 or slip[onset] < 0.05:
         raise AssertionError("Incorrect relative slip or onset")
-    if ac.slip_mode == "sudden_release" and (clear - onset > 5 or max(slip[:loss]) > ac.embed_length_mm * 0.05):
-        raise AssertionError("Excessive slip before sudden exit")
-    if ac.slip_mode == "gradual_release" and slip[loss - 1] < ac.embed_length_mm / 2:
-        raise AssertionError("Missing progressive slip")
+    if ac.slip_mode == "sudden_release":
+        if not 2 <= loss - onset <= 4 or max(slip[:loss]) > ac.embed_length_mm * 0.05:
+            raise AssertionError("Expected micro-slip and immediate unloading")
+        # A visual pacing bound, not a measured machine specification.
+        if np.max(np.abs(np.diff(jaw))) * tl.fps > SUDDEN_JAW_SPEED_LIMIT_MM_S:
+            raise AssertionError("Excessive sudden-release jaw speed")
+        if np.any(np.diff(jaw[clear:end + 1], n=2) >= 0):
+            raise AssertionError("Expected smooth braking after exit")
+    elif clear - loss != 3 or slip[loss - 1] < ac.embed_length_mm / 2:
+        raise AssertionError("Missing progressive slip or rapid exit")
     if rows[loss - 1]["load_kN"] <= 0 or any(r["load_kN"] != 0 for r in rows[loss:]):
         raise AssertionError("Incorrect load drop at release")
     if np.any(contact[:loss] <= 0) or np.any(contact[loss:] != 0) or tip[loss] <= tip[clear]:

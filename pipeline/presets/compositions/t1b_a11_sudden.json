@@ -25,6 +25,7 @@
       "timeline": {
         "duration_s": 12.0,
         "first_event_s": 8.0,
+        "coasting_duration_s": 0.8,
         "displacement_profile": "分阶段变化"
       }
     },
