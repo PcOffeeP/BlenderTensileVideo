@@ -1,0 +1,50 @@
+{
+  "sample_id": "t1b_a11_recoil",
+  "title_zh": "未夹紧 · 上端失夹后试样回缩",
+  "track": "1B",
+  "archetype": "recoil_preview",
+  "variant": "pos",
+  "seed": 900000112,
+  "experiment": {
+    "material_specimen": "elastic_polymer_strip",
+    "apparatus_clamp": "unclamped_coulomb_slip",
+    "failure_rule": "intact_slip_pullout"
+  },
+  "production": {
+    "timeline": "unclamped_slip_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "opencourant_explicit_arm64"
+  },
+  "overrides": {
+    "production": {
+      "studio": {
+        "surface_finish": "丝光高分子",
+        "specimen_natural_palette": "teal_polymer",
+        "eevee_samples": 8
+      },
+      "timeline": {
+        "duration_s": 12.0,
+        "first_event_s": 1.7,
+        "coasting_duration_s": 0.1,
+        "displacement_profile": "分阶段变化"
+      },
+      "solver": {
+        "fea_mesh_resolution": [4, 2, 24, 8],
+        "mpi_ranks": 2
+      }
+    },
+    "experiment": {
+      "apparatus_clamp": {
+        "slip_mode": "specimen_recoil",
+        "machine_stiffness_kN_per_mm": 400.0,
+        "embed_length_mm": 8.0,
+        "static_friction_limit_kN": 0.9,
+        "kinetic_friction_ratio": 0.8
+      },
+      "failure_rule": {
+        "machine_stop_rule": "短续行自动停机",
+        "coasting_disp_mm": 0.2
+      }
+    }
+  }
+}

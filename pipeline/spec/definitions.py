@@ -78,7 +78,7 @@ class ApparatusClampSpec:
     static_friction_limit_kN: float | None = None
     kinetic_friction_ratio: float = 0.36
     serration_pitch_mm: float = 0.72
-    slip_mode: Literal["natural", "gradual_release", "sudden_release"] = "natural"
+    slip_mode: Literal["natural", "gradual_release", "sudden_release", "specimen_recoil"] = "natural"
 
 
 @dataclass(frozen=True)

@@ -368,6 +368,28 @@ def _release_steps(
     return np.interp(np.arange(total), frames, steps), unload, frames[-1]
 
 
+def _recoil_steps(phys: PhysicalTrajectory, total: int, onset: int, coast: int):
+    """Sample in solver order, including recovery at constant jaw displacement."""
+    first = phys.first_event_idx
+    trigger = phys.summary["release_trigger_step_idx"]
+    loss = phys.summary["unload_step_idx"]
+    clear = phys.summary["pullout_step_idx"]
+    jaw = phys.field_arrays["step_jaw_disp_mm"]
+    stop = int(np.flatnonzero(jaw >= jaw[-1] - 1e-5)[0])
+    tip = phys.field_arrays["step_tip_mm"]
+    trough = clear + int(np.argmin(tip[clear:]))
+    # Reserve the last third for the snap and the unloaded hold.
+    release = round(total * 2 / 3)
+    end = release + coast + 3
+    if (first is None or not first < trigger < loss < clear < stop < trough < phys.num_steps - 1
+            or not onset < release or end >= total - 1 or coast != 3):
+        raise ValidationError("Invalid recoil timing or insufficient recovery samples")
+    steps = np.interp(np.arange(total),
+                      [onset, release, release + 1, release + 2, release + coast, end - 2, end],
+                      [first, trigger, loss, max(clear, (loss + stop) / 2), stop, trough, phys.num_steps - 1])
+    return steps, release + 1, end
+
+
 def _schedule_rigid_slide(
     spec: SampleSpec,
     phys: PhysicalTrajectory,
@@ -399,16 +421,25 @@ def _schedule_rigid_slide(
     rows: list[dict[str, Any]] = []
     pullout_frame: int | None = None
     release = spec.experiment.apparatus_clamp.slip_mode != "natural"
+    recoil = spec.experiment.apparatus_clamp.slip_mode == "specimen_recoil"
     release_summary = {}
     release_payload = {}
     if release:
         coast = round(tl.coasting_duration_s * fps)
-        step_map, unload_frame, travel_end = _release_steps(
-            phys, total_frames, f_slip, coast, spec.experiment.failure_rule.coasting_disp_mm, fps
-        )
+        if recoil:
+            step_map, unload_frame, travel_end = _recoil_steps(phys, total_frames, f_slip, coast)
+        else:
+            step_map, unload_frame, travel_end = _release_steps(
+                phys, total_frames, f_slip, coast, spec.experiment.failure_rule.coasting_disp_mm, fps
+            )
         frame_tip = np.zeros(total_frames)
         release_payload = {"frame_tip_mm": frame_tip}
         release_summary = {"unload_frame": unload_frame, "travel_end_frame": travel_end}
+        if recoil:
+            release_summary.update(release_frame=unload_frame - 1, jaw_stop_frame=unload_frame - 1 + coast)
+            axis = phys.field_arrays["step_axis_mm"]
+            frame_axis = np.zeros((total_frames, axis.shape[1]))
+            release_payload.update(frame_axis_mm=frame_axis)
 
     for i in range(total_frames):
         t_sec = round(i / fps, 6)
@@ -446,14 +477,18 @@ def _schedule_rigid_slide(
 
         ch_mm = float(np.interp(s_val, src_idx, phys.disps_mm))
         load_kN = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.loads_kN))
-        gauge_el = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
+        if recoil:
+            lo, hi = math.floor(s_val), math.ceil(s_val)
+            frame_axis[i] = axis[lo] + (s_val - lo) * (axis[hi] - axis[lo])
+        relaxed = is_out and not recoil
+        gauge_el = 0.0 if relaxed else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
         e_eng = gauge_el / ms.gauge_length_mm
-        a_ratio = 1.0 if is_out else float(np.interp(s_val, src_idx, phys.min_area_ratios))
+        a_ratio = 1.0 if relaxed else float(np.interp(s_val, src_idx, phys.min_area_ratios))
         s_eng = (load_kN * 1000.0) / a0
         s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
-        e_true = math.log(1.0 + max(0.0, e_eng))
+        e_true = math.log(1.0 + (e_eng if recoil else max(0.0, e_eng)))
 
-        eps_i = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
+        eps_i = 0.0 if relaxed else float(np.interp(s_val, src_idx, step_eps))
         slip_i = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
         jaw_mm = ch_mm if is_out else max(0.0, ch_mm - load_kN / k_m)
         bar_lip_mm = 0.0 if is_out else max(0.0, jaw_mm - slip_i)

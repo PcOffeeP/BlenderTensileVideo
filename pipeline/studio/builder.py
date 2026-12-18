@@ -345,6 +345,10 @@ def build_isolated_studio(scene, spec: SampleSpec) -> StudioRig:
         "ink_dark": _make_ink_mat((0.12, 0.13, 0.15)),
     }
 
+    if ac.slip_mode == "specimen_recoil":
+        materials["polymer"] = _make_matte_machine_mat(
+            "TealPolymer", (0.023, 0.116, 0.147), metallic=0.0, roughness=0.48
+        )
     passive_colliders: list[Any] = []
 
     if spec.pool == "train":
