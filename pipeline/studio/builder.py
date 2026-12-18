@@ -213,8 +213,23 @@ def _make_cfrp_split_core_mat():
     return _make_matte_machine_mat("Natural_CFRP_ExposedCore", (0.13, 0.135, 0.148), metallic=0.06, roughness=0.72)
 
 
-def _make_grip_scuff_mat():
-    return _make_matte_machine_mat("Natural_JawScuffBand", (0.36, 0.38, 0.41), metallic=0.58, roughness=0.62)
+def _make_grip_scuff_mat(pitch_mm=None, height_mm=None):
+    if pitch_mm is None:
+        return _make_matte_machine_mat("Natural_JawScuffBand", (0.36, 0.38, 0.41), metallic=0.58, roughness=0.62)
+    mat = _make_matte_machine_mat("JawImprint", (0.12, 0.13, 0.15), metallic=0.38, roughness=0.76)
+    nt = mat.node_tree
+    tex = nt.nodes.new("ShaderNodeTexCoord")
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.bands_direction = "Z"
+    wave.inputs["Scale"].default_value = math.tau * height_mm / (20 * pitch_mm)
+    wave.inputs["Distortion"].default_value = 1.4
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color = (0.044, 0.050, 0.06, 1)
+    ramp.color_ramp.elements[1].color = (0.22, 0.24, 0.26, 1)
+    nt.links.new(tex.outputs["Generated"], wave.inputs["Vector"])
+    nt.links.new(wave.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], nt.nodes.get("Principled BSDF").inputs["Base Color"])
+    return mat
 
 
 def _make_ink_mat(rgb=(0.93, 0.94, 0.96)):
@@ -324,7 +339,8 @@ def build_isolated_studio(scene, spec: SampleSpec) -> StudioRig:
         "steel_core": _make_steel_fracture_core_mat(),
         "cfrp": _make_cfrp_natural_mat(),
         "cfrp_core": _make_cfrp_split_core_mat(),
-        "scuff": _make_grip_scuff_mat(),
+        "scuff": (_make_grip_scuff_mat(ac.serration_pitch_mm, ac.embed_length_mm - 3.0)
+                  if ac.slip_mode != "natural" else _make_grip_scuff_mat()),
         "ink_light": _make_ink_mat((0.92, 0.94, 0.96)),
         "ink_dark": _make_ink_mat((0.12, 0.13, 0.15)),
     }
@@ -476,11 +492,29 @@ def build_isolated_studio(scene, spec: SampleSpec) -> StudioRig:
                 die.parent = root
                 if sign < 0:
                     passive_colliders.append(die)
+            if ac.slip_mode != "natural":
+                # Recessed fasteners on the visible face of the insert.
+                for side in (-1, 1):
+                    for z_frac in (0.24, 0.76):
+                        x = side * max(spec_w * 0.74, 0.08)
+                        for part, radius, depth, mat, sides in (
+                            ("Rim", 0.019, 0.002, frame_mat, 24), ("Socket", 0.010, 0.003, wedge_mat, 6)
+                        ):
+                            screw = add_cyl(
+                                f"{name}_{part}_{side}_{z_frac}", radius, depth,
+                                loc=(x, -(spec_t * 0.5 + 0.0455), sign * jaw_h * z_frac),
+                                rot=(math.pi / 2, 0, 0), segs=sides, mat=mat, bevel=0.0003, col=col,
+                            )
+                            screw.parent = root
+            # A solid cylindrical sleeve would intersect the intact embedded
+            # bar. Keep its outer end fixed and seat it behind the open dies.
+            housing_end = jaw_h * 1.08 + 0.0795
+            housing_start = jaw_h if ac.slip_mode != "natural" else jaw_h * 0.08 + 0.0045
             housing = add_cyl(
                 f"{name}_HydHousing",
                 0.155,
-                jaw_h + 0.075,
-                loc=(0.0, 0.0, sign * (jaw_h * 0.58 + 0.042)),
+                housing_end - housing_start,
+                loc=(0.0, 0.0, sign * (housing_start + housing_end) * 0.5),
                 segs=24,
                 mat=wedge_mat,
                 bevel=0.006,

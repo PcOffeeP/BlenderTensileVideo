@@ -2269,3 +2269,85 @@ def test_slip_nodal_th_drives_onset_and_overrides_and_nonblocking_guards(tmp_pat
     pkg_slip = schedule_render_trajectory(slip, phys_fast, tmp_path / "slip_id_guard", plot_checkup=False)
     with pytest.raises(ValidationError, match="Sample identity"):
         merge_render_spec(replace(slip, variant="neg"), pkg_slip)
+
+
+@pytest.mark.parametrize("mode", ["gradual", "sudden"])
+def test_a11_loss_recoil_then_geometric_exit(tmp_path: Path, mode: str) -> None:
+    spec = load_composition(f"t1b_a11_{mode}")
+    starter, engine, meta = build_opencourant_rad_deck(spec)
+    assert f"{meta['release_end_ms']:20.8f}{0.:20.8f}" in starter
+    assert "/TFILE/4\n            0.050000" in engine
+    assert meta["release_jaw_mm"] == pytest.approx(11.6 if mode == "gradual" else 0.576)
+    assert spec.production.timeline.displacement_profile == "分阶段变化"
+    assert spec.experiment.failure_rule.machine_stop_rule == "短续行自动停机"
+    natural = load_composition("t1b_anom_unclamped_slip")
+    assert natural.experiment.apparatus_clamp.slip_mode == "natural"
+    assert natural.production.timeline.displacement_profile == "近似匀速"
+    assert natural.experiment.failure_rule.machine_stop_rule == "全程不停"
+    for patch, reason in [
+        ({"timeline": {"displacement_profile": "近似匀速"}}, "displacement_profile"),
+        ({"failure_rule": {"machine_stop_rule": "全程不停"}}, "machine_stop_rule"),
+        ({"failure_rule": {"coasting_disp_mm": 0.0}}, "coasting"),
+        ({"timeline": {"coasting_duration_s": 0.0}}, "coasting"),
+    ]:
+        with pytest.raises(ValidationError, match=reason):
+            load_composition(spec.sample_id, overrides=patch)
+
+    path = tmp_path / "release.csv"
+    # Start with the natural pullout fixture. Its late unloading must be rejected.
+    _write_synthetic_slip_th_csv(path, meta)
+    with pytest.raises(ValueError, match="sustained unloading"):
+        parse_opencourant_slip_results(path, spec, meta)
+    with path.open() as f:
+        header, *rows = csv.reader(f)
+    t = np.array([float(row[0]) for row in rows])
+    loss = np.searchsorted(t, meta["release_end_ms"])
+    impulse = 0.0
+    for i, row in enumerate(rows):
+        if meta["t_clamp"] < t[i] and i < loss:
+            impulse -= min(1.0, (t[i] - meta["t_clamp"]) / 4) * 0.2
+        row[29] = str(impulse)
+        row[30] = str(min(0.08, float(row[32]) / 5) * 0.75 ** max(0, i - loss))
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows([header, *rows])
+    phys = parse_opencourant_slip_results(path, spec, meta)
+    assert phys.summary["unload_step_idx"] < phys.summary["pullout_step_idx"]
+    pkg = schedule_render_trajectory(spec, phys, tmp_path, plot_checkup=False)
+    assert verify_trajectory_physics(pkg)["physics_ok"]
+    summary = pkg.summary
+    start, zero, clear = (summary[k] for k in ("slip_onset_frame", "unload_frame", "pullout_frame"))
+    assert clear - zero == 3
+    if mode == "sudden":
+        assert clear - start == 5
+    else:
+        assert clear - start > 100
+    curve = load_curve_csv_rows(pkg.csv_path)
+    end = summary["travel_end_frame"]
+    ch = np.array([r["crosshead_disp_mm"] for r in curve])
+    assert end - clear == round(spec.production.timeline.coasting_duration_s * spec.production.timeline.fps)
+    assert np.all(np.diff(ch[clear:end + 1]) > 0)
+    assert ch[end] - ch[clear] == pytest.approx(spec.experiment.failure_rule.coasting_disp_mm)
+    assert end < len(ch) - 1 and np.all(ch[end:] == ch[end])
+    assert curve[zero - 1]["load_kN"] > 0
+    assert all(r["load_kN"] == 0 for r in curve[zero:])
+    timeline = build_downstream_timeline_entry(pkg.populated_spec, [r["time_sec"] for r in curve])
+    assert timeline["unclamped_start_sec"] == curve[start]["time_sec"]
+    assert timeline["source_state"] == "未断裂" and timeline["fracture_frame_post"] is None
+    data = dict(np.load(pkg.npz_path))
+    assert data["frame_tip_mm"][zero] > data["frame_tip_mm"][zero+1] > data["frame_tip_mm"][clear]
+    assert data["frame_rem_contact_mm"][zero] == 0 and not data["frame_is_pulled_out"][zero]
+    data["frame_tip_mm"][clear] += 5.0
+    np.savez(pkg.npz_path, **data)
+    with pytest.raises(AssertionError, match="recoil|Tip geometry"):
+        verify_trajectory_physics(pkg)
+
+    too_late = replace(spec.production.timeline, first_event_s=spec.production.timeline.duration_s - 0.3)
+    with pytest.raises(ValidationError, match="Insufficient frames"):
+        schedule_render_trajectory(replace(spec, production=replace(spec.production, timeline=too_late)),
+                                   phys, tmp_path, plot_checkup=False)
+
+
+def test_a11_invalid_release_config() -> None:
+    for cid, mode in (("t1a_metal_ductile_fea", "gradual_release"), ("t1b_a11_sudden", "typo")):
+        with pytest.raises(ValidationError, match="slip_mode"):
+            load_composition(cid, overrides={"apparatus_clamp": {"slip_mode": mode}})

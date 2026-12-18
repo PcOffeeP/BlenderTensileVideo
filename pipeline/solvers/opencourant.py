@@ -412,6 +412,17 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     u_pull_grid = _smooth_pull_curve(t_pull_grid, t_start=t_clamp, t_end=t_end, u_max=u_pull, t_ramp=t_ramp)
     pull_pts = [(0.0, 0.0)] + [(float(tk), float(uk)) for tk, uk in zip(t_pull_grid, u_pull_grid)]
 
+    # Prescribed loss of pinch, not a prediction of wedge instability. Invert the
+    # actual piecewise-linear pull card so changes of embed length stay in sync.
+    release_meta = {}
+    if ac.slip_mode != "natural":
+        fraction = {"gradual_release": 0.725, "sudden_release": 0.036}[ac.slip_mode]
+        release_u = fraction * embed
+        release_t = float(np.interp(release_u, u_pull_grid, t_pull_grid))
+        pinch_pts[-1:] = [(release_t, pinch_mm), (release_t + 0.5, 0.0), (t_end + 5.0, 0.0)]
+        release_meta = {"slip_mode": ac.slip_mode, "release_jaw_mm": release_u,
+                        "release_start_ms": release_t, "release_end_ms": release_t + 0.5}
+
     lines: list[str] = [
         "#RADIOSS STARTER",
         "/BEGIN",
@@ -550,7 +561,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "/ANIM/DT",
         f"{0.0:20.6f}{t_end / 33.0:20.6f}",
         "/TFILE/4",
-        f"{t_end / 330.0:20.6f}",
+        f"{(0.05 if release_meta else t_end / 330.0):20.6f}",
         "/DT/NODA/CST/0",
         f"{0.90:20.6f}{3.5e-4:20.6f}",
         "/DT/INTER/CST/0",
@@ -560,6 +571,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     ]
     engine = "\n".join(engine_lines) + "\n"
     meta = {
+        **release_meta,
         "mechanism": "coulomb_stick_slip",
         "t_clamp": t_clamp,
         "t_end": t_end,
@@ -953,7 +965,10 @@ def parse_opencourant_slip_results(
     t_clamp = float(deck_meta["t_clamp"])
 
     # Instantaneous axial contact force from impulse time derivative: F_z(t) = -d(impulse_z)/dt (kN)
-    fz_all = np.maximum(0.0, -np.gradient(imp_z, t))
+    if ac.slip_mode != "natural" and (not np.isfinite(t).all() or np.any(np.diff(t) <= 0)):
+        raise ValueError("Invalid release time history")
+    signed_force = -np.gradient(imp_z, t)
+    fz_all = np.maximum(0.0, signed_force)
 
     # Keep only the active pull phase (t >= t_clamp) and subtract end-of-clamping nodal baselines
     mask = t >= t_clamp - 1e-9
@@ -974,10 +989,50 @@ def parse_opencourant_slip_results(
     peak_raw = float(np.max(loads_raw)) if len(loads_raw) else 0.0
     zero_thresh = max(0.02, 0.015 * peak_raw)
     pullout_idx: int | None = None
-    for k in range(len(loads_raw)):
-        if u_jaw[k] >= 0.75 * embed and float(np.max(loads_raw[k:])) <= zero_thresh:
-            pullout_idx = k
-            break
+    release = ac.slip_mode != "natural"
+    release_fields = {}
+    release_summary = {}
+    if release:
+        # Loss of traction can precede geometric exit by almost the entire embed.
+        # Track the free tip separately from the contact reference at the lip.
+        if deck_meta.get("slip_mode") != ac.slip_mode:
+            raise ValueError("Slip release deck does not match slip_mode")
+        top_col = next((c for c in cols if "Bar_Top" in c), None)
+        if top_col is None:
+            raise ValueError("Release requires solved Bar_Top displacement")
+        top = np.array([float(r[top_col]) for r in rows])[mask]
+        top -= top[0]
+        if not all(np.isfinite(x).all() for x in (top, bar_lip_rel, u_jaw, loads_raw, ie_pull, ke_pull)):
+            raise ValueError("Nonfinite release telemetry")
+        trigger = int(np.searchsorted(t[mask], deck_meta["release_start_ms"]))
+        # A reversal of friction is not loss of contact.
+        active = np.flatnonzero(np.abs(signed_force[mask]) > 1e-5)
+        loss = int(active[-1] + 1) if active.size else 0
+        clear = np.flatnonzero(u_jaw - top >= embed)
+        if not (0 < trigger < loss < len(u_jaw) and clear.size and loss < clear[0]
+                and t[mask][loss] <= deck_meta["release_end_ms"] + 0.15):
+            raise ValueError("Expected sustained unloading during pinch release before tip exit")
+        pullout_idx = int(clear[0])
+        if np.any(u_jaw[pullout_idx:] - top[pullout_idx:] < embed):
+            raise ValueError("Tip re-entered the released jaw")
+        crest = trigger + int(np.argmax(loads_raw[trigger:loss]))
+        if (loads_raw[crest] < max(0.1, 0.1 * peak_raw) or ms.yield_stress_MPa is None
+                or peak_raw * 1000 / ms.area0_mm2 >= ms.yield_stress_MPa):
+            raise ValueError("Insufficient residual load or elastic yield limit exceeded")
+        if ac.slip_mode == "sudden_release" and (
+            np.max(nodal_slip_raw[:loss]) > 0.05 * embed or loads_raw[crest] < 0.8 * peak_raw
+        ):
+            raise ValueError("Sudden release requires micro-slip and near-peak unloading")
+        if ac.slip_mode == "gradual_release" and nodal_slip_raw[trigger] < 0.5 * embed:
+            raise ValueError("Gradual release requires substantial prior slip")
+        release_summary = dict(slip_mode=ac.slip_mode, release_trigger_step_idx=trigger,
+                               release_crest_step_idx=crest, unload_step_idx=loss)
+        release_fields = {"step_tip_mm": top}
+    else:
+        for k in range(len(loads_raw)):
+            if u_jaw[k] >= 0.75 * embed and float(np.max(loads_raw[k:])) <= zero_thresh:
+                pullout_idx = k
+                break
 
     # Enforce strict quasi-static KE / IE ceiling directly against internal energy over loaded slip states
     # (never substituting external work or frictional dissipation for internal energy).
@@ -998,7 +1053,9 @@ def parse_opencourant_slip_results(
 
     n = len(u_jaw)
     loads = loads_raw.copy()
-    if pullout_idx is not None:
+    if release:
+        loads[loss:] = 0.0
+    elif pullout_idx is not None:
         loads[pullout_idx:] = 0.0
 
     # Crosshead displacement = jaw displacement + machine compliance; reject snap-back rather than
@@ -1047,6 +1104,11 @@ def parse_opencourant_slip_results(
         slip_v = float(ch_disps[k]) if is_out else float(nodal_slip_raw[k])
         bar_lip_v = 0.0 if is_out else max(0.0, jaw_v - slip_v)
 
+        if release:
+            slip_v = float(nodal_slip_raw[k])
+            bar_lip_v = jaw_v - slip_v
+            rem = 0.0 if k >= loss else max(0.0, embed + top[k] - jaw_v)
+
         gauge_els[k] = g_el
         e_engs[k] = e_eng_act
         min_areas[k] = a_rat
@@ -1079,6 +1141,8 @@ def parse_opencourant_slip_results(
             regimes.append("idle")
         elif is_out:
             regimes.append("pulled_out")
+        elif release and k >= loss:
+            regimes.append("released")
         elif k < slip_onset_idx:
             regimes.append("toe_in" if k < max(2, slip_onset_idx // 3) else "elastic")
         else:
@@ -1108,6 +1172,7 @@ def parse_opencourant_slip_results(
         "slip_onset_step_idx": int(slip_onset_idx),
         "slip_onset_disp_mm": round(float(slips[slip_onset_idx]), 6),
         "energy_gate": slip_energy_gate,
+        **release_summary,
         "pullout_step_idx": pullout_idx,
         "pullout_disp_mm": round(pullout_disp_mm, 4) if pullout_disp_mm is not None else None,
         "max_crosshead_disp_mm": round(float(ch_disps[-1]), 6),
@@ -1135,6 +1200,7 @@ def parse_opencourant_slip_results(
         separation_idx=None,
         measured_deformation=measured,
         field_arrays={
+            **release_fields,
             "step_slip_mm": slips,
             "step_jaw_disp_mm": jaw_disps,
             "step_bar_lip_mm": bar_lips,

@@ -277,6 +277,7 @@ def setup_rigid_slide_actor(
         if "frame_bar_lip_mm" in npz
         else np.maximum(0.0, frame_jaw - frame_slip)
     )
+    frame_tip = npz["frame_tip_mm"] if ac.slip_mode != "natural" else None
     pull_f_raw = int(npz["pullout_frame"])
     pull_f = pull_f_raw if pull_f_raw >= 0 else round(0.8 * spec.total_frames)
 
@@ -324,6 +325,10 @@ def setup_rigid_slide_actor(
         z_def, sc = evaluate_slip_bar_coords(
             eps_i, lip_i, bar_rest[:, 2], ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
         )
+        # The embedded segment has its own solved end node. Interpolate
+        # only above the lip, preserving gauge strain and the fixed lower jaw.
+        tip_delta = 0.0 if frame_tip is None else float(frame_tip[i]) - lip_i
+        z_def += tip_delta * np.clip((bar_rest[:, 2] - half_l) / embed, 0.0, 1.0)
         apply_coords_mm(bar_obj, np.column_stack([bar_rest[:, 0] * sc, bar_rest[:, 1] * sc, z_def]))
         z_marks, _ = evaluate_slip_bar_coords(
             eps_i, lip_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
@@ -332,10 +337,13 @@ def setup_rigid_slide_actor(
             g_low.location.z = float(z_marks[0]) * MM_TO_BU
             g_high.location.z = float(z_marks[1]) * MM_TO_BU
         if scuff_obj is not None:
-            scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
+            scuff_obj.location.z = (float(z_marks[2]) + 0.5 * tip_delta) * MM_TO_BU
+            scuff_obj.scale.z = 1.0 + tip_delta / embed
 
     max_f = max(0, spec.total_frames - 1)
     raw_indices = [0, round(0.40 * max_f), pull_f - 25, pull_f + 45]
+    if frame_tip is not None:
+        raw_indices = [0, pkg.summary["unload_frame"] - 1, pull_f, pkg.summary["travel_end_frame"]]
     checkup_indices = [max(0, min(max_f, idx)) for idx in raw_indices]
     return set_frame, checkup_indices, {"pullout_frame": pull_f_raw if pull_f_raw >= 0 else None}
 

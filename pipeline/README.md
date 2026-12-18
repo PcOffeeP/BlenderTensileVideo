@@ -22,3 +22,27 @@ python3 -m pipeline solve --composition t1b_anom_cfrp_delam --out-dir _work/modu
 python3 -m pipeline render --composition t1b_anom_cfrp_delam --out-dir _work/modular-pipeline --video
 python3 -m pipeline sync-video --composition t1b_anom_cfrp_delam --out-dir _work/modular-pipeline
 ```
+
+## 3. A11 未夹紧试制
+
+`experiment.apparatus_clamp.slip_mode` 仅区分制作方式，两条新配方都使用未夹紧、试样未断裂的原标签。原配方省略此字段时仍走 `natural`，沿用持续夹压下的滑出路径。
+
+| 组合 | 模式 | 夹持边界与时间编排 |
+|---|---|---|
+| `t1b_a11_gradual` | `gradual_release` | 上夹口行程达到埋入长度的 72.5% 后开始松夹，起滑到片尾的剩余帧中约 74% 留给渐进段 |
+| `t1b_a11_sudden` | `sudden_release` | 行程达到埋入长度的 3.6% 后开始松夹，起滑后第 1 帧保留卸载前峰值，第 2 帧归零，第 5 帧已退出 |
+
+两条首例使用 Q235B 平板和 16 mm 夹持长度，机架刚度取 400 kN/mm。释放位置是建模假设。OpenCourant 在 0.5 ms 内撤去夹紧位移，每 0.05 ms 记录一次接触冲量和节点位移。解析时校验载荷、瞬脱前微滑和端部退出顺序，保留原有能量上限、横梁单调性和机架柔度检查。动态求解采用质量缩放和阻尼，载荷与回缩只用于检查合成动作，不能用于辨识真实夹具的临界载荷或回弹速度。
+
+在仓库根目录依次执行下列命令，输出目录应使用任务独占路径。
+
+```bash
+out=_work/a11-slip
+for id in t1b_a11_gradual t1b_a11_sudden; do
+    python3 -m pipeline solve --composition "$id" --out-dir "$out" &&
+    python3 -m pipeline render --composition "$id" --out-dir "$out" --video &&
+    python3 -m pipeline sync-video --composition "$id" --out-dir "$out" || break
+done
+```
+
+时间轴从 0 开始。查看 `curves/<id>_meta.json` 中的 `slip_onset_frame`（相对位移持续达到 0.05 mm）、`unload_frame`（切向载荷持续归零）和 `pullout_frame`（试样顶端越过夹口）。归零后按端部回缩过半、剩余行程中的中间步和有正间隙的退出步取帧，随后续行 2.93 mm 并保留静止观察期。两条配方按 D1「分阶段变化」、F1「短续行自动停机」记录，按帧率将 0.25 s 续行窗口取整为 8 帧。所有通道共同重排，帧间速度仅代表演示节奏。夹口唇部和顶端使用各自相对夹紧结束时的节点位移，咬痕带随两点间的材料段运动。导出时间轴只用起滑帧的解码时间戳填写 `unclamped_start_sec`，不填断裂帧。

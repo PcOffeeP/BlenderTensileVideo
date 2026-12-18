@@ -1,0 +1,42 @@
+{
+  "sample_id": "t1b_a11_sudden",
+  "title_zh": "未夹紧 · 承载后瞬间脱夹",
+  "track": "1B",
+  "archetype": "A11",
+  "variant": "pos",
+  "seed": 900000111,
+  "experiment": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "unclamped_coulomb_slip",
+    "failure_rule": "intact_slip_pullout"
+  },
+  "production": {
+    "timeline": "unclamped_slip_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "opencourant_explicit_arm64"
+  },
+  "overrides": {
+    "production": {
+      "studio": {
+        "surface_finish": "冷轧拉丝钢",
+        "specimen_natural_palette": "cold_rolled_steel_natural",
+        "eevee_samples": 8
+      },
+      "timeline": {
+        "duration_s": 12.0,
+        "first_event_s": 8.0,
+        "displacement_profile": "分阶段变化"
+      }
+    },
+    "experiment": {
+      "apparatus_clamp": {
+        "slip_mode": "sudden_release",
+        "machine_stiffness_kN_per_mm": 400.0
+      },
+      "failure_rule": {
+        "machine_stop_rule": "短续行自动停机",
+        "coasting_disp_mm": 2.93
+      }
+    }
+  }
+}

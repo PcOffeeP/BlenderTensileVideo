@@ -38,6 +38,43 @@ MATERIAL_TO_DOWNSTREAM = {
 }
 
 
+def _verify_slip_release(pkg: RenderTrajectory, rows: list[dict[str, Any]], data) -> None:
+    ac = pkg.populated_spec.experiment.apparatus_clamp
+    onset = pkg.summary["slip_onset_frame"]
+    loss = pkg.summary["unload_frame"]
+    clear = pkg.summary["pullout_frame"]
+    end = pkg.summary["travel_end_frame"]
+    tl = pkg.populated_spec.production.timeline
+    if not (0 < onset < loss < clear < end < len(rows) - 1 and clear - loss == 3
+            and end - clear == round(tl.coasting_duration_s * tl.fps)):
+        raise AssertionError("Invalid slip release event order")
+    jaw, lip, tip = (data[key] for key in ("frame_jaw_disp_mm", "frame_bar_lip_mm", "frame_tip_mm"))
+    slip = data["frame_slip_mm"]
+    flags = data["frame_is_pulled_out"]
+    contact = data["frame_rem_contact_mm"]
+    if not all(x.shape == (len(rows),) and np.isfinite(x).all() for x in (jaw, lip, tip, slip, flags, contact)):
+        raise AssertionError("Missing or nonfinite slip samples")
+    if not np.allclose(jaw - lip, slip, rtol=0, atol=1e-7) or max(slip[:onset]) >= 0.05 or slip[onset] < 0.05:
+        raise AssertionError("Incorrect relative slip or onset")
+    if ac.slip_mode == "sudden_release" and (clear - onset > 5 or max(slip[:loss]) > ac.embed_length_mm * 0.05):
+        raise AssertionError("Excessive slip before sudden exit")
+    if ac.slip_mode == "gradual_release" and slip[loss - 1] < ac.embed_length_mm / 2:
+        raise AssertionError("Missing progressive slip")
+    if rows[loss - 1]["load_kN"] <= 0 or any(r["load_kN"] != 0 for r in rows[loss:]):
+        raise AssertionError("Incorrect load drop at release")
+    if np.any(contact[:loss] <= 0) or np.any(contact[loss:] != 0) or tip[loss] <= tip[clear]:
+        raise AssertionError("Missing contact loss or tip recoil")
+    outside = jaw - tip >= ac.embed_length_mm
+    if (int(data["pullout_frame"]) != clear or not np.array_equal(flags, outside)
+            or not np.array_equal(outside, np.arange(len(rows)) >= clear)):
+        raise AssertionError("Tip geometry disagrees with pullout frame")
+    coast_mm = pkg.populated_spec.experiment.failure_rule.coasting_disp_mm
+    if abs(jaw[end] - jaw[clear] - coast_mm) > 1e-6 or np.any(np.diff(jaw[clear:end+1]) <= 0):
+        raise AssertionError("Incorrect release coasting travel")
+    if any(np.any(a[end:] != a[end]) for a in (jaw, lip, tip, data["frame_eps_uni"])):
+        raise AssertionError("Unexpected motion in stationary tail")
+
+
 def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
     spec = pkg.populated_spec
     validate_sample(spec, allow_populated_d2_d6=True)
@@ -91,6 +128,8 @@ def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
 
     if pkg.driver_mode in ("multi_tow_rigid", "rigid_slide") and pkg.npz_path.is_file():
         npz_chk = np.load(pkg.npz_path, allow_pickle=False)
+        if spec.experiment.apparatus_clamp.slip_mode != "natural":
+            _verify_slip_release(pkg, rows, npz_chk)
         if "frame_jaw_disp_mm" in npz_chk:
             frame_jaw = npz_chk["frame_jaw_disp_mm"]
             k_m = float(spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm)
