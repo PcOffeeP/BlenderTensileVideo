@@ -321,6 +321,50 @@ def _schedule_rigid_slide(
     step_rem = phys.field_arrays["step_rem_contact_mm"]
     step_eps = phys.field_arrays["step_eps_uni"]
     step_out = phys.field_arrays["step_is_pulled_out"]
+    s_unload = int(phys.field_arrays.get("unload_step_idx", -1))
+    s_term = int(phys.field_arrays.get("terminal_drop_step_idx", -1))
+    s_pull = int(phys.field_arrays.get("pullout_step_idx", -1))
+    release_load_kN = float(phys.field_arrays.get("release_load_kN", 0.0))
+    slip_subtype = str(spec.experiment.apparatus_clamp.slip_subtype)
+
+    # Piecewise-linear knot schedule for crisp pop-out dynamics without altering solved displacement-domain physics
+    last_f = max(f_slip + 1, total_frames - 1)
+    if slip_subtype == "sudden_pop_out" and 0 <= s_first < s_pull < n_steps - 1 and (last_f - f_slip) >= 12:
+        f_pop_burst = max(4, min(7, round(0.20 * fps)))
+        f_pull_knot = min(last_f - 6, f_slip + f_pop_burst)
+        knot_frames = np.array([float(f_start), float(f_slip), float(f_pull_knot), float(last_f)], dtype=np.float64)
+        knot_steps = np.array([0.0, float(s_first), float(s_pull), float(n_steps - 1)], dtype=np.float64)
+    elif (
+        slip_subtype == "gradual_stick_slip"
+        and 0 <= s_first < s_term < s_pull < n_steps - 1
+        and (last_f - f_slip) >= 16
+    ):
+        f_pop_burst = max(3, min(4, round(0.12 * fps)))
+        frac_pull = (s_pull - s_first) / max(1.0, (n_steps - 1) - s_first)
+        f_pull_knot = f_slip + round(frac_pull * (last_f - f_slip))
+        f_pull_knot = max(f_slip + f_pop_burst + 4, min(last_f - 6, f_pull_knot))
+        f_term_knot = f_pull_knot - f_pop_burst
+        if f_slip - 1 > f_start and s_first >= 1:
+            knot_frames = np.array(
+                [float(f_start), float(f_slip - 1), float(f_slip), float(f_term_knot), float(f_pull_knot), float(last_f)],
+                dtype=np.float64,
+            )
+            knot_steps = np.array(
+                [0.0, float(s_first - 1), float(s_first), float(s_term), float(s_pull), float(n_steps - 1)],
+                dtype=np.float64,
+            )
+        else:
+            knot_frames = np.array(
+                [float(f_start), float(f_slip), float(f_term_knot), float(f_pull_knot), float(last_f)],
+                dtype=np.float64,
+            )
+            knot_steps = np.array(
+                [0.0, float(s_first), float(s_term), float(s_pull), float(n_steps - 1)],
+                dtype=np.float64,
+            )
+    else:
+        knot_frames = None
+        knot_steps = None
 
     a0 = ms.area0_mm2
     k_m = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
@@ -355,7 +399,9 @@ def _schedule_rigid_slide(
             )
             continue
 
-        if i < f_slip:
+        if knot_frames is not None and knot_steps is not None:
+            s_val = float(np.interp(float(i), knot_frames, knot_steps))
+        elif i < f_slip:
             pre_end_s = max(0, s_first - 1)
             s_val = pre_end_s * ((i - f_start) / max(1, (f_slip - 1) - f_start)) if (f_slip - 1) > f_start else 0.0
         else:
@@ -363,22 +409,23 @@ def _schedule_rigid_slide(
             s_val = s_first + (n_steps - 1 - s_first) * p_after
         near = min(n_steps - 1, max(0, round(s_val)))
         is_out = bool(step_out[near] > 0)
+        is_unloaded = is_out or (s_unload >= 0 and near >= s_unload)
         if is_out and pullout_frame is None:
             pullout_frame = i
 
         ch_mm = float(np.interp(s_val, src_idx, phys.disps_mm))
-        load_kN = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.loads_kN))
-        gauge_el = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
+        load_kN = 0.0 if is_unloaded else float(np.interp(s_val, src_idx, phys.loads_kN))
+        gauge_el = 0.0 if is_unloaded else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
         e_eng = gauge_el / ms.gauge_length_mm
-        a_ratio = 1.0 if is_out else float(np.interp(s_val, src_idx, phys.min_area_ratios))
+        a_ratio = 1.0 if is_unloaded else float(np.interp(s_val, src_idx, phys.min_area_ratios))
         s_eng = (load_kN * 1000.0) / a0
         s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
         e_true = math.log(1.0 + max(0.0, e_eng))
 
-        eps_i = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
-        slip_i = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
-        jaw_mm = ch_mm if is_out else max(0.0, ch_mm - load_kN / k_m)
-        bar_lip_mm = 0.0 if is_out else max(0.0, jaw_mm - slip_i)
+        eps_i = 0.0 if is_unloaded else float(np.interp(s_val, src_idx, step_eps))
+        slip_i = ch_mm if is_unloaded else float(np.interp(s_val, src_idx, step_slip))
+        jaw_mm = ch_mm if is_unloaded else max(0.0, ch_mm - load_kN / k_m)
+        bar_lip_mm = 0.0 if is_unloaded else max(0.0, jaw_mm - slip_i)
 
         frame_ch[i] = ch_mm
         frame_jaw[i] = jaw_mm
@@ -401,13 +448,14 @@ def _schedule_rigid_slide(
                 eng_stress_MPa=round(s_eng, 4),
                 true_strain=round(e_true, 6),
                 true_stress_MPa=round(s_true, 4),
-                curve_regime="pulled_out" if is_out else phys.regimes[near],
+                curve_regime="pulled_out" if is_out else ("sudden_popout" if is_unloaded else phys.regimes[near]),
             )
         )
 
     npz_payload: dict[str, Any] = {
         "driver_mode": np.array("rigid_slide"),
         "solver_backend": np.array(phys.backend),
+        "slip_subtype": np.array(slip_subtype),
         "frame_crosshead_mm": frame_ch,
         "frame_jaw_disp_mm": frame_jaw,
         "frame_bar_lip_mm": frame_bar_lip,
@@ -416,13 +464,16 @@ def _schedule_rigid_slide(
         "frame_rem_contact_mm": frame_rem,
         "frame_is_pulled_out": frame_out,
         "pullout_frame": np.array(pullout_frame if pullout_frame is not None else -1, dtype=np.int64),
+        "release_load_kN": np.array(release_load_kN, dtype=np.float64),
     }
     extra_summary = {
         "total_frames": total_frames,
         "duration_s": tl.duration_s,
         "fps": fps,
+        "slip_subtype": slip_subtype,
         "slip_onset_frame": f_slip,
         "pullout_frame": pullout_frame,
+        "release_load_kN": round(release_load_kN, 6),
     }
     return rows, npz_payload, extra_summary
 

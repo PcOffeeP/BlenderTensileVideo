@@ -1,0 +1,26 @@
+{
+  "sample_id": "t1b_anom_unclamped_sudden_popout",
+  "title_zh": "Track 1B · 未夹紧高载瞬间打滑弹脱异常",
+  "track": "1B",
+  "archetype": "A11",
+  "variant": "pos",
+  "seed": 900000012,
+  "experiment": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "unclamped_sudden_popout",
+    "failure_rule": "intact_slip_pullout"
+  },
+  "production": {
+    "timeline": "unclamped_sudden_popout_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "opencourant_explicit_arm64"
+  },
+  "overrides": {
+    "production": {
+      "studio": {
+        "surface_finish": "冷轧拉丝钢",
+        "specimen_natural_palette": "cold_rolled_steel_natural"
+      }
+    }
+  }
+}

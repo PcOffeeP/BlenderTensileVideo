@@ -821,7 +821,8 @@ def test_slip_deck_geometry_matches_render_actors_span_and_embed() -> None:
         assert max(bar_zs) == pytest.approx(0.5 * L + embed)
         assert any(abs(z - 0.5 * L) < 1e-6 for z in bar_zs)
         assert min(jaw_zs) == pytest.approx(0.5 * L)
-        assert max(jaw_zs) == pytest.approx(0.5 * L + embed + 2.0)
+        assert max(jaw_zs) == pytest.approx(meta["z_jaw_top_mm"])
+        assert meta["z_jaw_top_mm"] < 0.5 * L + embed
         assert meta["z_fixed_mm"] == pytest.approx(-0.5 * L)
         assert meta["z_upper_jaw_lip_mm"] == pytest.approx(0.5 * L)
         assert meta["z_bar_top_mm"] == pytest.approx(0.5 * L + embed)
@@ -2269,3 +2270,68 @@ def test_slip_nodal_th_drives_onset_and_overrides_and_nonblocking_guards(tmp_pat
     pkg_slip = schedule_render_trajectory(slip, phys_fast, tmp_path / "slip_id_guard", plot_checkup=False)
     with pytest.raises(ValidationError, match="Sample identity"):
         merge_render_spec(replace(slip, variant="neg"), pkg_slip)
+
+
+def test_unclamped_subtypes_fingerprint_recoil_and_visual_polishes() -> None:
+    """Verify unclamped 2 subtypes (gradual_stick_slip / sudden_pop_out), recoil bounds, and visual polish specs."""
+    from pipeline.spec.geometry import compute_unclamped_popout_recoil_mm
+
+    grad = load_composition("t1b_anom_unclamped_slip")
+    sudden = load_composition("t1b_anom_unclamped_sudden_popout")
+    assert grad.experiment.apparatus_clamp.slip_subtype == "gradual_stick_slip"
+    assert sudden.experiment.apparatus_clamp.slip_subtype == "sudden_pop_out"
+
+    # Flipping slip_subtype on an unclamped specimen MUST change the physics fingerprint
+    grad_as_sudden = replace(
+        grad,
+        experiment=replace(
+            grad.experiment,
+            apparatus_clamp=replace(grad.experiment.apparatus_clamp, slip_subtype="sudden_pop_out"),
+        ),
+    )
+    assert experiment_physics_fingerprint(grad.experiment) != experiment_physics_fingerprint(grad_as_sudden.experiment)
+
+    # Flipping inactive slip_subtype on a normally clamped metal specimen MUST NOT fake diversity
+    metal = load_composition("t1a_metal_ductile_fea")
+    metal_flipped = replace(
+        metal,
+        experiment=replace(
+            metal.experiment,
+            apparatus_clamp=replace(metal.experiment.apparatus_clamp, slip_subtype="sudden_pop_out"),
+        ),
+    )
+    assert experiment_physics_fingerprint(metal.experiment) == experiment_physics_fingerprint(metal_flipped.experiment)
+
+    # Invalid slip_subtype on unclamped specimen must be rejected
+    with pytest.raises(ValidationError, match="slip_subtype"):
+        validate_sample(
+            replace(
+                grad,
+                experiment=replace(
+                    grad.experiment,
+                    apparatus_clamp=replace(grad.experiment.apparatus_clamp, slip_subtype="bogus_mode"),  # type: ignore[arg-type]
+                ),
+            )
+        )
+
+    # Both decks keep jaw strictly below bar top (no overhang crushing) and align bar lip at +L/2
+    for sp in (grad, sudden):
+        _, _, meta = build_opencourant_rad_deck(sp)
+        assert meta["slip_subtype"] == sp.experiment.apparatus_clamp.slip_subtype
+        assert meta["z_jaw_top_mm"] < meta["z_bar_top_mm"]
+
+    # Recoil helper invariants: strictly 0 before popout, 0 inside fixed lower grip, damped on 0..4, 0 from frame +5
+    s_pts = np.array([-71.0, -55.0, -25.0, 0.0, 25.0, 55.0, 71.0], dtype=np.float64)
+    dx_pre, dz_pre = compute_unclamped_popout_recoil_mm(s_pts, 110.0, 16.0, -1, 10.0, seed=1)
+    assert np.all(dx_pre == 0.0) and np.all(dz_pre == 0.0)
+    dx_0, dz_0 = compute_unclamped_popout_recoil_mm(s_pts, 110.0, 16.0, 0, 10.0, seed=1)
+    assert dx_0[0] == 0.0 and dx_0[1] == 0.0 and dz_0[0] == 0.0 and dz_0[1] == 0.0
+    assert abs(dx_0[-1]) > 0.5 and dz_0[-1] < -0.5
+    dx_1, dz_1 = compute_unclamped_popout_recoil_mm(s_pts, 110.0, 16.0, 1, 10.0, seed=1)
+    assert abs(dx_1[-1]) < abs(dx_0[-1]) and abs(dz_1[-1]) < abs(dz_0[-1])
+    dx_5, dz_5 = compute_unclamped_popout_recoil_mm(s_pts, 110.0, 16.0, 5, 10.0, seed=1)
+    assert np.all(dx_5 == 0.0) and np.all(dz_5 == 0.0)
+
+    # CFRP visual polish: post-fracture coasting opening enlarged from 2.8mm to 5.5mm
+    cfrp = load_composition("t1b_anom_cfrp_delam")
+    assert cfrp.experiment.failure_rule.coasting_disp_mm == pytest.approx(5.5)

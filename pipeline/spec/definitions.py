@@ -78,6 +78,7 @@ class ApparatusClampSpec:
     static_friction_limit_kN: float | None = None
     kinetic_friction_ratio: float = 0.36
     serration_pitch_mm: float = 0.72
+    slip_subtype: Literal["gradual_stick_slip", "sudden_pop_out"] = "gradual_stick_slip"
 
 
 @dataclass(frozen=True)
@@ -334,6 +335,7 @@ def experiment_physics_fingerprint(experiment: ExperimentSpec) -> str:
     if experiment.apparatus_clamp.clamp_state != "未夹紧":
         payload["apparatus_clamp"].pop("static_friction_limit_kN", None)
         payload["apparatus_clamp"].pop("kinetic_friction_ratio", None)
+        payload["apparatus_clamp"].pop("slip_subtype", None)
     if experiment.material_specimen.material_family != "复材":
         payload["material_specimen"].pop("tow_grid", None)
         payload["failure_rule"].pop("delam_stages", None)

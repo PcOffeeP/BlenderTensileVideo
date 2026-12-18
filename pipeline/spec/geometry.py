@@ -85,6 +85,38 @@ def evaluate_slip_bar_coords(
     return z_out, sc
 
 
+def compute_unclamped_popout_recoil_mm(
+    s_mm: np.ndarray,
+    free_length_mm: float,
+    embed_length_mm: float,
+    frames_since_popout: int,
+    release_load_kN: float,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Crisp 4-5 frame heavily damped elastic snap/recoil immediately after an unclamped specimen
+    clears the upper jaw lip (identically 0 before popout and from frame +5 onward — zero noodle sway).
+    Cantilever shape is strictly 0 inside the fixed lower grip (s <= -L/2) and peaks at the free upper tip.
+    Returns (dx_mm, dz_mm) to apply identically to specimen mesh and attached gauge/scuff markers.
+    """
+    zeros = np.zeros_like(s_mm, dtype=np.float64)
+    if frames_since_popout < 0 or frames_since_popout >= 5 or release_load_kN <= 0.2:
+        return zeros, zeros
+    envelope_z = (-1.0, 0.36, -0.14, 0.05, -0.015)[frames_since_popout]
+    envelope_x = (1.0, -0.45, 0.18, -0.06, 0.018)[frames_since_popout]
+    sign_x = 1.0 if (int(seed) % 2 == 0) else -1.0
+    scale = min(1.0, max(0.55, float(release_load_kN) / 10.0))
+    amp_z_mm = 0.95 * scale
+    amp_x_mm = 1.45 * scale * sign_x
+
+    half_l = 0.5 * float(free_length_mm)
+    span = max(1e-6, float(free_length_mm) + float(embed_length_mm))
+    xi = np.clip((s_mm + half_l) / span, 0.0, 1.0)
+    mode_x = xi * xi * (1.5 - 0.5 * xi)
+    mode_z = xi
+    return amp_x_mm * envelope_x * mode_x, amp_z_mm * envelope_z * mode_z
+
+
 def measure_elastic_elongations(
     eps_uni: float,
     free_length_mm: float,
