@@ -114,15 +114,20 @@ def deck(c, job):
 
 def run(out, key):
     c = CASES[key]
+    job = "steel" + key
+    st, en = deck(c, job)
+    folder = out / key
+    execute_deck(folder, c, job, st, en, asdict(c))
+
+
+def execute_deck(folder, c, job, st, en, settings, *, timeout=420):
+    """Run a pinned, isolated four-rank steel preview deck in a fresh directory."""
     sv = composition(c).production.solver
     h = oc.check_opencourant_runtime(sv.opencourant_image, expected_digest=sv.opencourant_digest)
     if not h.ready:
         raise RuntimeError(h.detail)
-    job = "steel" + key
-    st, en = deck(c, job)
-    folder = out / key
     folder.mkdir(parents=True, exist_ok=False)
-    (folder / "case.json").write_text(json.dumps(dict(**asdict(c), image=h.resolved_image_ref), indent=2))
+    (folder / "case.json").write_text(json.dumps(dict(**settings, image=h.resolved_image_ref), indent=2))
     (folder / f"{job}_0000.rad").write_text(st)
     (folder / f"{job}_0001.rad").write_text(en)
     cmd = (
@@ -146,7 +151,7 @@ def run(out, key):
         ],
         env=oc._docker_env(),
         check=True,
-        timeout=420,
+        timeout=timeout,
     )
 
 
