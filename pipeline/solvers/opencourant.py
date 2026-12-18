@@ -1001,9 +1001,20 @@ def parse_opencourant_slip_results(
     if pullout_idx is not None:
         loads[pullout_idx:] = 0.0
 
-    # Ensure strictly monotonic crosshead displacement (u_jaw + machine compliance)
-    ch_disps = np.maximum.accumulate(u_jaw + loads / k_m)
+    # Crosshead displacement = jaw displacement + machine compliance; reject snap-back rather than
+    # silently clamping with maximum.accumulate (which would fabricate a different jaw trajectory).
+    ch_disps = u_jaw + loads / k_m
     ch_disps[0] = 0.0
+    neg_diffs = np.where(np.diff(ch_disps) < -1e-9)[0]
+    if len(neg_diffs) > 0:
+        bad_k = int(neg_diffs[0]) + 1
+        raise ValueError(
+            f"Slip snap-back instability at pull step {bad_k} "
+            f"(u_jaw={float(u_jaw[bad_k]):.4f} mm, F={float(loads[bad_k]):.3f} kN, "
+            f"ch={float(ch_disps[bad_k]):.4f} mm < prev_ch={float(ch_disps[bad_k - 1]):.4f} mm "
+            f"at machine_stiffness={k_m} kN/mm) for {spec.sample_id!r}: "
+            f"monotonic crosshead cannot follow sawtooth unloading steeper than machine_stiffness_kN_per_mm."
+        )
 
     peak_idx = int(np.argmax(loads)) if n > 1 else 0
     gauge_els = np.zeros(n, dtype=np.float64)

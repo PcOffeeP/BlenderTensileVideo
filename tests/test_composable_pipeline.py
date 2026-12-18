@@ -2031,8 +2031,8 @@ def test_unreleased_bullet_shards_excluded_from_active_collision_world() -> None
 
 def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> None:
     """
-    Rendered slip kinematics with non-zero bar-lip follow & soft frame (k_m=2.0 kN/mm) must satisfy
-    simultaneously on EVERY frame:
+    Rendered slip kinematics with non-zero bar-lip follow & finite frame stiffness must reject
+    snap-back on ultra-soft frames (k_m=2.0 kN/mm) and preserve exact raw Jaw_Lip on valid frames:
       (1) ch - jaw == load / k_m (exact machine compliance);
       (2) visible jaw-vs-coupon-lip slip == frame_slip_mm (exact solved nodal slip);
       (3) gauge span elongation == exported gauge_elong_mm (exact Hooke's law).
@@ -2040,19 +2040,41 @@ def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> Non
     from pipeline.spec.geometry import evaluate_slip_bar_coords
 
     base_slip = load_composition("t1b_anom_unclamped_slip")
-    soft_slip = replace(
+    # Ultra-soft 2.0 kN/mm frame causes sawtooth snap-back -> must fail loudly rather than clamping jaw kinematics
+    soft_snap_slip = replace(
         base_slip,
         experiment=replace(
             base_slip.experiment,
             apparatus_clamp=replace(base_slip.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2.0),
         ),
     )
-    validate_sample(soft_slip)
-    _, _, s_meta = build_opencourant_rad_deck(soft_slip)
+    validate_sample(soft_snap_slip)
+    _, _, s_meta = build_opencourant_rad_deck(soft_snap_slip)
     slip_csv = tmp_path / "soft_slip.csv"
-    # Non-zero bar-lip follow (0.70*u up to 0.40 mm) tests local grip motion + soft frame together!
+    # Non-zero bar-lip follow (0.70*u up to 0.40 mm) tests local grip motion + finite machine compliance together!
     _write_synthetic_slip_th_csv(slip_csv, s_meta, bar_follow_frac_initial=0.70, bar_stick_cap_mm=0.40)
+    with pytest.raises(ValueError, match="Slip snap-back instability"):
+        parse_opencourant_slip_results(slip_csv, soft_snap_slip, s_meta)
+
+    # Realistic finite frame stiffness (k_m=30.0 kN/mm) keeps raw ch monotonic and preserves exact raw Jaw_Lip
+    km_finite = 30.0
+    soft_slip = replace(
+        base_slip,
+        experiment=replace(
+            base_slip.experiment,
+            apparatus_clamp=replace(base_slip.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=km_finite),
+        ),
+    )
     phys = parse_opencourant_slip_results(slip_csv, soft_slip, s_meta)
+    with slip_csv.open("r", encoding="utf-8", newline="") as fp:
+        raw_rows = list(csv.DictReader(fp))
+    jaw_col = next(c for c in raw_rows[0] if "Jaw_Lip" in c)
+    t_arr = np.array([float(r["time"]) for r in raw_rows], dtype=np.float64)
+    pull_mask = t_arr >= float(s_meta["t_clamp"]) - 1e-9
+    raw_jaw = np.array([float(r[jaw_col]) for r in raw_rows], dtype=np.float64)[pull_mask]
+    raw_u_jaw = np.maximum(0.0, raw_jaw - raw_jaw[0])
+    assert np.allclose(phys.field_arrays["step_jaw_disp_mm"], raw_u_jaw, atol=1e-9)
+
     pkg = schedule_render_trajectory(soft_slip, phys, tmp_path / "soft_out", plot_checkup=False)
     assert verify_trajectory_physics(pkg)["physics_ok"] is True
 
@@ -2069,12 +2091,12 @@ def test_rigid_slide_upper_jaw_removes_machine_compliance(tmp_path: Path) -> Non
     frame_eps = npz["frame_eps_uni"]
 
     peak_f = int(np.argmax([r["load_kN"] for r in rows]))
-    assert rows[peak_f]["load_kN"] / 2.0 >= 1.5
+    assert rows[peak_f]["load_kN"] / km_finite >= 0.10
 
     probe_s = np.array([g0, g1, half_l], dtype=np.float64)
     for i, r in enumerate(rows):
         # (1) Exact machine compliance across ALL 600 frames
-        assert abs((float(frame_ch[i]) - float(frame_jaw[i])) - float(r["load_kN"]) / 2.0) < 1e-4
+        assert abs((float(frame_ch[i]) - float(frame_jaw[i])) - float(r["load_kN"]) / km_finite) < 1e-4
         # (2) Exact visible jaw-lip vs coupon-lip slip AND (3) exact gauge elongation
         z_p, _ = evaluate_slip_bar_coords(
             float(frame_eps[i]), float(frame_bar_lip[i]), probe_s, ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
