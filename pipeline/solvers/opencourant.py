@@ -273,13 +273,15 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     # - Lower grip holds specimen below z_fixed = -0.5 * L (free span spans [-0.5 * L, +0.5 * L])
     # - Upper jaw lower lip starts at z_jaw_bot = +0.5 * L; specimen extends embed_length_mm into the upper jaw
     #   up to z_bar_top = +0.5 * L + embed.
+    slip_subtype = str(ac.slip_subtype)
     z_fixed = -0.5 * L
     z_jaw_bot = 0.5 * L
     z_bar_top = 0.5 * L + embed
     z_jaw_top = z_bar_top + 2.0
 
     nx, ny = 4, 2
-    nz_free, nz_embed = 24, 16
+    nz_free = 24
+    nz_embed = 16
     nz = nz_free + nz_embed
     xs = np.linspace(-0.5 * W, 0.5 * W, nx + 1)
     ys = np.linspace(-0.5 * T, 0.5 * T, ny + 1)
@@ -333,9 +335,21 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                 )
                 eid += 1
 
-    jaw_nx, jaw_nz = 4, 16
+    jaw_nx = 4
+    if slip_subtype == "gradual_stick_slip":
+        # Concentrated jaw-mouth tooth bite zone with incommensurate dz ratio (dz_jaw ~ 1.12mm vs dz_bar=1.0mm)
+        # to eliminate 1:1 mesh-crossing chatter while keeping residual clamping force high until terminal pop-out.
+        pad_len = round(max(4.5, min(6.2, 0.35 * embed)), 3)
+        jaw_nz = 5
+        j_zs = np.linspace(z_jaw_bot, z_jaw_bot + pad_len, jaw_nz + 1)
+        z_jaw_active_top = z_jaw_bot + pad_len
+    else:
+        # Keep active jaw strictly below bar top (by 1.5mm >> GAPmin) so pinching never crushes the top face.
+        pad_len = round(max(6.0, embed - 1.5), 3)
+        jaw_nz = 12
+        j_zs = np.linspace(z_jaw_bot, z_jaw_bot + pad_len, jaw_nz + 1)
+        z_jaw_active_top = z_jaw_bot + pad_len
     j_xs = np.linspace(-0.5 * W - 2.0, 0.5 * W + 2.0, jaw_nx + 1)
-    j_zs = np.linspace(z_jaw_bot, z_jaw_top, jaw_nz + 1)
     jaw_thick = 3.0
     gap_y = 0.22  # > GAPmin=0.20 -> zero initial penetration
 
@@ -380,37 +394,96 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     add_jaw(+0.5 * T + gap_y, +0.5 * T + gap_y + jaw_thick, jaw_back_elems, jaw_back_nodes)
 
     front_master = nid
-    nodes.append((front_master, 0.0, -0.5 * T - gap_y - jaw_thick - 2.0, 0.5 * (z_jaw_bot + z_jaw_top)))
+    nodes.append((front_master, 0.0, -0.5 * T - gap_y - jaw_thick - 2.0, 0.5 * (z_jaw_bot + z_jaw_active_top)))
     nid += 1
     back_master = nid
-    nodes.append((back_master, 0.0, +0.5 * T + gap_y + jaw_thick + 2.0, 0.5 * (z_jaw_bot + z_jaw_top)))
+    nodes.append((back_master, 0.0, +0.5 * T + gap_y + jaw_thick + 2.0, 0.5 * (z_jaw_bot + z_jaw_active_top)))
     nid += 1
 
     # Parameter-driven contact calibration from ExperimentSpec.apparatus_clamp:
-    # Probe2 reference: embed=18mm, Stfac=4.0 kN/mm, pinch=0.10mm, mu_s=0.50 -> peak ~0.77 kN.
     f_static_target = float(ac.static_friction_limit_kN or 4.20)
-    mu_s = 0.50
-    mu_d = max(0.06, min(mu_s * 0.85, mu_s * float(ac.kinetic_friction_ratio)))
-    stfac = max(2.0, min(40.0, 4.0 * (f_static_target / 0.58) * (18.0 / max(8.0, embed))))
-    pinch_mm = 0.16
-
-    t_clamp = 6.0
+    t_clamp = 7.0  # 4.0ms smooth pinch + 3.0ms Rayleigh settle so k=0 starts well below KE/IE <= 5%
     u_pull = round(embed + max(6.0, 0.375 * embed), 3)
-    t_pull_dur = 60.0
-    t_end = t_clamp + t_pull_dur
-    t_ramp = 6.0
+    u_terminal_mm: float | None = None
 
-    pinch_pts = [
-        (0.0, 0.0),
-        (1.5, 0.25 * pinch_mm),
-        (3.0, 0.75 * pinch_mm),
-        (4.5, 0.98 * pinch_mm),
-        (t_clamp, pinch_mm),
-        (t_end + 5.0, pinch_mm),
-    ]
-    t_pull_grid = np.linspace(t_clamp, t_end, 31)
-    u_pull_grid = _smooth_pull_curve(t_pull_grid, t_start=t_clamp, t_end=t_end, u_max=u_pull, t_ramp=t_ramp)
-    pull_pts = [(0.0, 0.0)] + [(float(tk), float(uk)) for tk, uk in zip(t_pull_grid, u_pull_grid)]
+    if slip_subtype == "sudden_pop_out":
+        # High-load apparent normal clamping (Ifric=4 + Iform=1 with high mu_s/mu_d and positive frictional energy)
+        # followed by abrupt wedge bite loss right at the peak static load and rapid pop-out.
+        ifric_code, iform_code = 4, 1
+        mu_s = 0.68
+        mu_d = 0.62
+        pinch_mm = 0.16
+        stfac = max(12.0, min(38.0, 4.0 * (f_static_target / 0.58) * (18.0 / max(8.0, embed)) * 0.30))
+        u_crit = round(max(0.32, min(0.44, 0.035 * embed)), 3)
+        t_pop = t_clamp + 6.0
+        t_release_end = t_pop + 2.5
+        t_end = t_release_end + 28.0
+        t_ramp = 2.0
+        u_release_end = round(min(u_pull - 2.0, u_crit + 1.4), 3)
+
+        pinch_pts = [
+            (0.0, 0.0),
+            (1.2, 0.25 * pinch_mm),
+            (2.5, 0.75 * pinch_mm),
+            (3.8, 0.98 * pinch_mm),
+            (4.5, pinch_mm),
+            (t_pop, pinch_mm),
+            (t_pop + 0.4, 0.45 * pinch_mm),
+            (t_pop + 1.0, 0.05 * pinch_mm),
+            (t_pop + 1.4, 0.0),
+            (t_end + 5.0, 0.0),
+        ]
+        t_load_grid = np.linspace(t_clamp, t_pop, 20)
+        u_load_grid = _smooth_pull_curve(t_load_grid, t_start=t_clamp, t_end=t_pop, u_max=u_crit, t_ramp=t_ramp)
+        t_pop_grid = np.linspace(t_pop, t_release_end, 6)[1:]
+        u_pop_grid = np.linspace(u_crit, u_release_end, 6)[1:]
+        t_clear_grid = np.linspace(t_release_end, t_end, 16)[1:]
+        u_clear_grid = np.linspace(u_release_end, u_pull, 16)[1:]
+        pull_pts = (
+            [(0.0, 0.0)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_load_grid, u_load_grid)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_pop_grid, u_pop_grid)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_clear_grid, u_clear_grid)]
+        )
+    else:
+        # Gradual Coulomb stick-slip (Ifric=4 Renard + Iform=1 viscous, with sustained jaw-mouth bite pad
+        # and crisp terminal wedge-leverage pop-out).
+        ifric_code, iform_code = 4, 1
+        mu_s = 0.50
+        mu_d = max(0.06, min(mu_s * 0.85, mu_s * float(ac.kinetic_friction_ratio)))
+        pinch_mm = 0.15
+        stfac = max(10.0, min(38.0, 4.0 * (f_static_target / 0.58) * (18.0 / max(4.5, pad_len)) * 0.34))
+        u_terminal_mm = round(0.76 * embed, 3)
+        t_release_start = t_clamp + 33.0
+        t_release_end = t_release_start + 3.0
+        t_end = t_release_end + 18.0
+        t_ramp = 5.0
+        u_release_end = round(min(u_pull - 2.0, u_terminal_mm + 1.3), 3)
+
+        pinch_pts = [
+            (0.0, 0.0),
+            (1.2, 0.25 * pinch_mm),
+            (2.5, 0.75 * pinch_mm),
+            (3.8, 0.98 * pinch_mm),
+            (4.5, pinch_mm),
+            (t_release_start, pinch_mm),
+            (t_release_start + 0.4, 0.45 * pinch_mm),
+            (t_release_start + 1.0, 0.05 * pinch_mm),
+            (t_release_start + 1.4, 0.0),
+            (t_end + 5.0, 0.0),
+        ]
+        t_slip_grid = np.linspace(t_clamp, t_release_start, 25)
+        u_slip_grid = _smooth_pull_curve(t_slip_grid, t_start=t_clamp, t_end=t_release_start, u_max=u_terminal_mm, t_ramp=t_ramp)
+        t_rel_grid = np.linspace(t_release_start, t_release_end, 6)[1:]
+        u_rel_grid = np.linspace(u_terminal_mm, u_release_end, 6)[1:]
+        t_post_grid = np.linspace(t_release_end, t_end, 11)[1:]
+        u_post_grid = np.linspace(u_release_end, u_pull, 11)[1:]
+        pull_pts = (
+            [(0.0, 0.0)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_slip_grid, u_slip_grid)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_rel_grid, u_rel_grid)]
+            + [(float(tk), float(uk)) for tk, uk in zip(t_post_grid, u_post_grid)]
+        )
 
     lines: list[str] = [
         "#RADIOSS STARTER",
@@ -488,13 +561,13 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         _fmt_i(2) + _fmt_i(3),
         "/RBODY/1",
         "Front_Jaw_RBody",
-        f"{front_master:10d}{0:10d}{0:10d}{0:10d}{0.002:20.6f}{2:10d}{0:10d}{1:10d}{0:10d}",
+        f"{front_master:10d}{0:10d}{0:10d}{0:10d}{0.001:20.6f}{2:10d}{0:10d}{1:10d}{0:10d}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0:10d}{0:10d}{0:10d}",
         "/RBODY/2",
         "Back_Jaw_RBody",
-        f"{back_master:10d}{0:10d}{0:10d}{0:10d}{0.002:20.6f}{3:10d}{0:10d}{1:10d}{0:10d}",
+        f"{back_master:10d}{0:10d}{0:10d}{0:10d}{0.001:20.6f}{3:10d}{0:10d}{1:10d}{0:10d}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{0:10d}{0:10d}{0:10d}",
@@ -523,9 +596,15 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         f"{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0:10d}{0:10d}",
         f"{stfac:20.6f}{mu_s:20.6f}{0.20:20.6f}{0.0:20.6f}{0.0:20.6f}",
         f"{'':7s}000{'':20s}{6:10d}{0.30:20.6f}{0.30:20.6f}{0.0:20.6f}",
-        f"{4:10d}{1:10d}{0.10:20.6f}{1:10d}{0:10d}{0:10d}{0.0:20.6f}{0:10d}",
-        f"{mu_d:20.6f}{8.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
-        f"{0.0:20.6f}",
+        f"{ifric_code:10d}{1:10d}{0.10:20.6f}{iform_code:10d}{0:10d}{0:10d}{0.0:20.6f}{0:10d}",
+        *(
+            [
+                f"{mu_d:20.6f}{8.0:20.6f}{0.0:20.6f}{0.0:20.6f}{0.0:20.6f}",
+                f"{0.0:20.6f}",
+            ]
+            if ifric_code == 4
+            else []
+        ),
         "/TH/INTER/1",
         "Grip_Contact_Force",
         "DEF",
@@ -534,6 +613,8 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "Bar_Top_Disp",
         "DZ",
         _fmt_i(bar_top_mid_node) + "          Bar_Top",
+    ]
+    lines += [
         "/TH/NODE/3",
         "Slip_Lip_Nodes",
         "DZ",
@@ -561,10 +642,13 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     engine = "\n".join(engine_lines) + "\n"
     meta = {
         "mechanism": "coulomb_stick_slip",
+        "slip_subtype": slip_subtype,
         "t_clamp": t_clamp,
         "t_end": t_end,
         "t_ramp": t_ramp,
         "u_pull": u_pull,
+        "u_terminal_mm": u_terminal_mm,
+        "pad_len_mm": pad_len,
         "stfac": round(stfac, 4),
         "mu_s": mu_s,
         "mu_d": round(mu_d, 4),
@@ -572,7 +656,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
         "z_fixed_mm": round(z_fixed, 4),
         "z_upper_jaw_lip_mm": round(z_jaw_bot, 4),
         "z_bar_top_mm": round(z_bar_top, 4),
-        "z_jaw_top_mm": round(z_jaw_top, 4),
+        "z_jaw_top_mm": round(z_jaw_active_top, 4),
         "bar_lip_node_id": int(bar_lip_node),
         "jaw_lip_node_id": int(jaw_lip_node),
     }
@@ -951,8 +1035,9 @@ def parse_opencourant_slip_results(
     jaw_lip_dz_all = np.array([float(r[jaw_lip_cols[0]]) for r in rows], dtype=np.float64)
 
     t_clamp = float(deck_meta["t_clamp"])
+    a0 = ms.area0_mm2
 
-    # Instantaneous axial contact force from impulse time derivative: F_z(t) = -d(impulse_z)/dt (kN)
+    # Instantaneous axial contact force from /TH/INTER/1 tangential Z impulse derivative: F_z(t) = -d(impulse_z)/dt (kN)
     fz_all = np.maximum(0.0, -np.gradient(imp_z, t))
 
     # Keep only the active pull phase (t >= t_clamp) and subtract end-of-clamping nodal baselines
@@ -969,19 +1054,34 @@ def parse_opencourant_slip_results(
     ew_pull = ew[mask]
     loads_raw[0] = 0.0
 
-    # Identify exact complete pullout point (sustained zero contact force after slipping past ~75% embed)
+    # Identify exact load-release point (sustained zero contact force after peak) and full geometric
+    # pullout point (specimen tail completely clear of upper jaw mouth).
     embed = float(ac.embed_length_mm)
+    slip_subtype = str(ac.slip_subtype)
     peak_raw = float(np.max(loads_raw)) if len(loads_raw) else 0.0
+    peak_raw_idx = int(np.argmax(loads_raw)) if len(loads_raw) else 0
     zero_thresh = max(0.02, 0.015 * peak_raw)
-    pullout_idx: int | None = None
-    for k in range(len(loads_raw)):
-        if u_jaw[k] >= 0.75 * embed and float(np.max(loads_raw[k:])) <= zero_thresh:
-            pullout_idx = k
+
+    unload_idx: int | None = None
+    for k in range(max(1, peak_raw_idx + 1), len(loads_raw)):
+        if float(np.max(loads_raw[k:])) <= zero_thresh:
+            unload_idx = k
             break
 
-    # Enforce strict quasi-static KE / IE ceiling directly against internal energy over loaded slip states
+    pullout_idx: int | None = None
+    for min_u_mm in (embed + 2.5, embed + 1.0, 0.98 * embed, 0.75 * embed):
+        for k in range(len(loads_raw)):
+            if u_jaw[k] >= min_u_mm and float(np.max(loads_raw[k:])) <= zero_thresh:
+                pullout_idx = k
+                break
+        if pullout_idx is not None:
+            break
+    if pullout_idx is None and unload_idx is not None:
+        pullout_idx = unload_idx
+
+    # Enforce strict quasi-static KE / IE ceiling directly against internal energy over loaded states
     # (never substituting external work or frictional dissipation for internal energy).
-    loaded_end = pullout_idx if (pullout_idx is not None and pullout_idx >= 2) else len(ke_pull)
+    loaded_end = unload_idx if (unload_idx is not None and unload_idx >= 2) else len(ke_pull)
     slip_energy_gate = validate_quasi_static_energy(
         ke_pull[:loaded_end],
         ie_pull[:loaded_end],
@@ -998,8 +1098,8 @@ def parse_opencourant_slip_results(
 
     n = len(u_jaw)
     loads = loads_raw.copy()
-    if pullout_idx is not None:
-        loads[pullout_idx:] = 0.0
+    if unload_idx is not None:
+        loads[unload_idx:] = 0.0
 
     # Crosshead displacement = jaw displacement + machine compliance; reject snap-back rather than
     # silently clamping with maximum.accumulate (which would fabricate a different jaw trajectory).
@@ -1032,20 +1132,21 @@ def parse_opencourant_slip_results(
     regimes: list[str] = []
 
     for k in range(n):
+        is_unloaded = (unload_idx is not None) and (k >= unload_idx)
         is_out = (pullout_idx is not None) and (k >= pullout_idx)
-        f_k = 0.0 if is_out else float(loads[k])
+        f_k = 0.0 if is_unloaded else float(loads[k])
         s_eng = (f_k * 1000.0) / a0
         e_uni = s_eng / E
         g_el, free_el = measure_elastic_elongations(e_uni, ms.free_length_mm, ms.gauge_span_mm)
         e_eng_act = g_el / ms.gauge_length_mm
         a_rat = (1.0 - nu * e_uni) ** 2
         a_min = a0 * a_rat
-        rem = 0.0 if is_out else max(0.0, embed - float(nodal_slip_raw[k]))
+        rem = 0.0 if is_out else max(0.0, embed - float(u_jaw[k] if is_unloaded else nodal_slip_raw[k]))
         # Use ONE consistent jaw trajectory (ch - F/k_m) and bar-lip trajectory (jaw - nodal_slip)
         # so ch - jaw == F/k_m AND jaw - bar_lip == nodal_slip hold simultaneously at every step.
-        jaw_v = float(ch_disps[k]) if is_out else max(0.0, float(ch_disps[k]) - f_k / k_m)
-        slip_v = float(ch_disps[k]) if is_out else float(nodal_slip_raw[k])
-        bar_lip_v = 0.0 if is_out else max(0.0, jaw_v - slip_v)
+        jaw_v = float(ch_disps[k]) if is_unloaded else max(0.0, float(ch_disps[k]) - f_k / k_m)
+        slip_v = float(ch_disps[k]) if is_unloaded else float(nodal_slip_raw[k])
+        bar_lip_v = 0.0 if is_unloaded else max(0.0, jaw_v - slip_v)
 
         gauge_els[k] = g_el
         e_engs[k] = e_eng_act
@@ -1060,25 +1161,51 @@ def parse_opencourant_slip_results(
         eps_unis[k] = e_uni
         pulled_flags[k] = 1 if is_out else 0
 
-    # Locate true sustained jaw-vs-specimen slip onset directly from relative slip displacement (>= 0.05 mm
-    # sustained across consecutive steps) rather than waiting for peak friction load, so exported
-    # unclamped_start_sec never lags behind genuine physical relative slip.
+    # Locate true sustained jaw-vs-specimen slip onset:
+    # - For gradual_stick_slip: first sustained relative slip >= 0.05 mm so unclamped_start_sec never lags.
+    # - For sudden_pop_out: anchor onset at peak static bite load (peak_idx) right before catastrophic release
+    #   so pre-popout loading climbs cleanly to full peak load before the vertical drop to zero.
     slip_onset_thresh_mm = 0.05
     slip_onset_idx: int | None = None
-    for k in range(1, n):
-        win_end = min(n, k + 3)
-        if slips[k] >= slip_onset_thresh_mm and bool(np.all(slips[k:win_end] >= slip_onset_thresh_mm)):
-            slip_onset_idx = k
-            break
-    if slip_onset_idx is None:
+    if slip_subtype == "sudden_pop_out":
         slip_onset_idx = max(1, peak_idx)
+    else:
+        for k in range(1, n):
+            win_end = min(n, k + 3)
+            if slips[k] >= slip_onset_thresh_mm and bool(np.all(slips[k:win_end] >= slip_onset_thresh_mm)):
+                slip_onset_idx = k
+                break
+        if slip_onset_idx is None:
+            slip_onset_idx = max(1, peak_idx)
+
+    # Identify terminal pop-out trigger step & pre-release residual bite load for director pacing and recoil
+    if slip_subtype == "sudden_pop_out":
+        terminal_drop_idx = slip_onset_idx
+    else:
+        u_term_cfg = deck_meta.get("u_terminal_mm")
+        terminal_drop_idx = -1
+        if unload_idx is not None and u_term_cfg is not None:
+            cand = [k for k in range(slip_onset_idx + 1, unload_idx) if u_jaw[k] <= float(u_term_cfg) + 1e-6]
+            if cand:
+                terminal_drop_idx = int(cand[-1])
+        if terminal_drop_idx < 0 and unload_idx is not None and unload_idx > slip_onset_idx + 2:
+            terminal_drop_idx = max(slip_onset_idx + 1, unload_idx - 10)
+
+    if unload_idx is not None and unload_idx > 0:
+        rel_win_start = max(0, (terminal_drop_idx if terminal_drop_idx >= 0 else unload_idx - 12))
+        release_load_kN = float(np.max(loads[rel_win_start:unload_idx])) if unload_idx > rel_win_start else float(loads[unload_idx - 1])
+    else:
+        release_load_kN = 0.0
 
     for k in range(n):
         is_out = (pullout_idx is not None) and (k >= pullout_idx)
+        is_unloaded = (unload_idx is not None) and (k >= unload_idx)
         if k == 0:
             regimes.append("idle")
         elif is_out:
             regimes.append("pulled_out")
+        elif is_unloaded:
+            regimes.append("sudden_popout")
         elif k < slip_onset_idx:
             regimes.append("toe_in" if k < max(2, slip_onset_idx // 3) else "elastic")
         else:
@@ -1098,6 +1225,7 @@ def parse_opencourant_slip_results(
     rt = runtime_info or {}
     summary: dict[str, Any] = {
         "mechanism": "coulomb_stick_slip",
+        "slip_subtype": slip_subtype,
         "solver_engine": "OpenCourant ARM64 Explicit FEM (/INTER/TYPE7 Ifric=4)",
         "opencourant_image": spec.production.solver.opencourant_image,
         "opencourant_resolved_image": rt.get("resolved_image_ref"),
@@ -1107,6 +1235,9 @@ def parse_opencourant_slip_results(
         "peak_step_idx": int(peak_idx),
         "slip_onset_step_idx": int(slip_onset_idx),
         "slip_onset_disp_mm": round(float(slips[slip_onset_idx]), 6),
+        "terminal_drop_step_idx": int(terminal_drop_idx) if terminal_drop_idx >= 0 else None,
+        "unload_step_idx": unload_idx,
+        "release_load_kN": round(release_load_kN, 6),
         "energy_gate": slip_energy_gate,
         "pullout_step_idx": pullout_idx,
         "pullout_disp_mm": round(pullout_disp_mm, 4) if pullout_disp_mm is not None else None,
@@ -1141,6 +1272,9 @@ def parse_opencourant_slip_results(
             "step_rem_contact_mm": rem_contacts,
             "step_eps_uni": eps_unis,
             "step_is_pulled_out": pulled_flags,
+            "unload_step_idx": np.array(unload_idx if unload_idx is not None else -1, dtype=np.int64),
+            "terminal_drop_step_idx": np.array(terminal_drop_idx, dtype=np.int64),
+            "release_load_kN": np.array(release_load_kN, dtype=np.float64),
             "pullout_step_idx": np.array(pullout_idx if pullout_idx is not None else -1, dtype=np.int64),
             "kinetic_energy_J": ke_pull,
             "internal_energy_J": ie_pull,

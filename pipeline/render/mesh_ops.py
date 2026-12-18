@@ -24,6 +24,7 @@ def build_bar_mesh_obj(
     cap_bottom: bool = False,
     cap_top: bool = False,
     col=None,
+    smooth_sides: bool = False,
 ):
     import bmesh
     import bpy
@@ -49,11 +50,17 @@ def build_bar_mesh_obj(
 
     for iz in range(nz):
         for ix in range(nx):
-            bm.faces.new((grid[iz][0][ix], grid[iz][0][ix + 1], grid[iz + 1][0][ix + 1], grid[iz + 1][0][ix]))
-            bm.faces.new((grid[iz][ny][ix + 1], grid[iz][ny][ix], grid[iz + 1][ny][ix], grid[iz + 1][ny][ix + 1]))
+            f_front = bm.faces.new((grid[iz][0][ix], grid[iz][0][ix + 1], grid[iz + 1][0][ix + 1], grid[iz + 1][0][ix]))
+            f_back = bm.faces.new((grid[iz][ny][ix + 1], grid[iz][ny][ix], grid[iz + 1][ny][ix], grid[iz + 1][ny][ix + 1]))
+            if smooth_sides:
+                f_front.smooth = True
+                f_back.smooth = True
         for iy in range(ny):
-            bm.faces.new((grid[iz][iy + 1][0], grid[iz][iy][0], grid[iz + 1][iy][0], grid[iz + 1][iy + 1][0]))
-            bm.faces.new((grid[iz][iy][nx], grid[iz][iy + 1][nx], grid[iz + 1][iy + 1][nx], grid[iz + 1][iy][nx]))
+            f_left = bm.faces.new((grid[iz][iy + 1][0], grid[iz][iy][0], grid[iz + 1][iy][0], grid[iz + 1][iy + 1][0]))
+            f_right = bm.faces.new((grid[iz][iy][nx], grid[iz][iy + 1][nx], grid[iz + 1][iy + 1][nx], grid[iz + 1][iy][nx]))
+            if smooth_sides:
+                f_left.smooth = True
+                f_right.smooth = True
 
     for iy in range(ny):
         for ix in range(nx):
@@ -73,6 +80,10 @@ def build_bar_mesh_obj(
     obj.data.materials.append(mat_outer)
     if mat_cap is not None:
         obj.data.materials.append(mat_cap)
+    if smooth_sides:
+        mod = obj.modifiers.new(name="SmoothSidesEdgeSplit", type="EDGE_SPLIT")
+        mod.use_edge_angle = True
+        mod.split_angle = math.radians(38.0)
     col.objects.link(obj)
     return obj, np.array(rest_mm, dtype=np.float64)
 

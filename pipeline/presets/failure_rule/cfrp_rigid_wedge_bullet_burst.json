@@ -19,7 +19,7 @@
   "post_oscillation_amp": 0.0,
   "delam_opening_style": "rigid_straight_wedge",
   "snap_duration_frames": 1,
-  "coasting_disp_mm": 2.8,
+  "coasting_disp_mm": 5.5,
   "bristle_stagger_mm": 10.5,
   "bristle_splay_deg_max": 4.5,
   "eta_ke_max": 0.28,
