@@ -254,7 +254,7 @@ def _smooth_pull_curve(t_arr: np.ndarray, *, t_start: float, t_end: float, u_max
     return np.where(dt <= t_ramp, 0.5 * v_c * dt * dt / max(1e-6, t_ramp), v_c * (dt - 0.5 * t_ramp))
 
 
-def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, Any]]:
+def _build_slip_deck(spec: SampleSpec, job: str, *, upper_depth_mm: int | None = None) -> tuple[str, str, dict[str, Any]]:
     """
     Build parameter-driven OpenCourant deck for unclamped Coulomb stick-slip & full pullout.
     Strictly uses /INTER/TYPE7 (Ifric=4, Iform=1) + /DT/NODA/CST/0 + /DT/INTER/CST/0 (NO /DT/AMS!).
@@ -275,14 +275,20 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
     #   up to z_bar_top = +0.5 * L + embed.
     z_fixed = -0.5 * L
     z_jaw_bot = 0.5 * L
-    z_bar_top = 0.5 * L + embed
-    z_jaw_top = z_bar_top + 2.0
+    z_jaw_top = z_jaw_bot + embed + 2.0
+    z_bar_top = z_jaw_bot + (embed if upper_depth_mm is None else upper_depth_mm)
 
     recoil = ac.slip_mode == "specimen_recoil"
     nx, ny = 4, 2
     nz_free, nz_embed = 24, (8 if recoil else 16)
     if recoil and spec.production.solver.fea_mesh_resolution != (nx, ny, nz_free, nz_embed):
         raise ValueError("Recoil mesh metadata must match the solved specimen grid")
+    jaw_layers = nz_embed
+    if upper_depth_mm is not None:
+        # Single-end preview trims the bar only. Preserve the die and contact calibration.
+        if recoil or not 1 <= upper_depth_mm <= embed:
+            raise ValueError('Invalid upper insertion depth for steel preview')
+        nz_embed = upper_depth_mm
     nz = nz_free + nz_embed
     xs = np.linspace(-0.5 * W, 0.5 * W, nx + 1)
     ys = np.linspace(-0.5 * T, 0.5 * T, ny + 1)
@@ -336,7 +342,7 @@ def _build_slip_deck(spec: SampleSpec, job: str) -> tuple[str, str, dict[str, An
                 )
                 eid += 1
 
-    jaw_nx, jaw_nz = 4, nz_embed
+    jaw_nx, jaw_nz = 4, jaw_layers
     j_xs = np.linspace(-0.5 * W - 2.0, 0.5 * W + 2.0, jaw_nx + 1)
     j_zs = np.linspace(z_jaw_bot, z_jaw_top, jaw_nz + 1)
     jaw_thick = 3.0
