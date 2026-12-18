@@ -1,0 +1,26 @@
+{
+  "sample_id": "t1b_anom_unclamped_slip",
+  "title_zh": "Track 1B · 未夹紧库仑粘滑与拉脱异常",
+  "track": "1B",
+  "archetype": "A11",
+  "variant": "pos",
+  "seed": 900000011,
+  "experiment": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "unclamped_coulomb_slip",
+    "failure_rule": "intact_slip_pullout"
+  },
+  "production": {
+    "timeline": "unclamped_slip_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "opencourant_explicit_arm64"
+  },
+  "overrides": {
+    "production": {
+      "studio": {
+        "surface_finish": "冷轧拉丝钢",
+        "specimen_natural_palette": "cold_rolled_steel_natural"
+      }
+    }
+  }
+}

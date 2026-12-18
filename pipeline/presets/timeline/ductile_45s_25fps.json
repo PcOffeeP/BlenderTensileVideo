@@ -1,0 +1,11 @@
+{
+  "preset_id": "ductile_45s_25fps",
+  "displacement_profile": "弹塑双段匀速",
+  "duration_s": 45.0,
+  "load_start_s": 2.0,
+  "first_event_s": 24.5,
+  "final_separation_s": 33.0,
+  "post_observe_s": 12.0,
+  "fps": 25,
+  "coasting_duration_s": 0.3
+}

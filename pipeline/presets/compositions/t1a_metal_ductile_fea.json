@@ -1,0 +1,19 @@
+{
+  "sample_id": "t1a_metal_ductile_fea",
+  "title_zh": "Track 1A · 金属延性颈缩断裂 (CalculiX 2.23 位移域有限元)",
+  "track": "1A",
+  "archetype": "A01",
+  "variant": "pos",
+  "seed": 700000001,
+  "experiment": {
+    "material_specimen": "q235_flat_bar",
+    "apparatus_clamp": "clamped_standard_120kN_mm",
+    "failure_rule": "ductile_shear_cup_cone"
+  },
+  "production": {
+    "timeline": "ductile_20s_30fps",
+    "studio": "train_eevee_industrial_slate",
+    "solver": "calculix_default"
+  },
+  "overrides": {}
+}

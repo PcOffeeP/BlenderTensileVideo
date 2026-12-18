@@ -1,0 +1,11 @@
+{
+  "preset_id": "cfrp_delam_20s_30fps",
+  "displacement_profile": "近似匀速",
+  "duration_s": 20.0,
+  "load_start_s": 1.0,
+  "first_event_s": 8.2,
+  "final_separation_s": 13.766667,
+  "post_observe_s": 6.233333,
+  "fps": 30,
+  "coasting_duration_s": 0.22
+}

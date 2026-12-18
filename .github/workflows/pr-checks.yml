@@ -42,14 +42,14 @@ jobs:
           print(f"✅ Compiled {len(py_files)} Python files under generator/ and pipeline/ successfully.")
           PY
 
-      - name: Validate JSON files under datasets/, review/, and generator/
+      - name: Validate JSON files under datasets/, review/, generator/, and pipeline/
         run: |
           python3 - <<'PY'
           import json
           from pathlib import Path
 
           json_files = []
-          for root in ("datasets", "review", "generator"):
+          for root in ("datasets", "review", "generator", "pipeline"):
               base = Path(root)
               if base.is_dir():
                   json_files.extend(sorted(base.rglob("*.json")))
@@ -61,10 +61,11 @@ jobs:
           PY
 
       - name: Install minimal test dependencies
-        run: python -m pip install --disable-pip-version-check pytest openpyxl
+        run: python -m pip install --disable-pip-version-check pytest openpyxl numpy
 
       - name: Run offline pytest suite
         run: pytest -q -m "not blender"
 
-      - name: Audit virtual plans without rendering
-        run: python3 -m pipeline.gates.anti_leakage --check-plans
+      - name: Audit decoupled 4-layer pipeline architecture without rendering
+        run: |
+          python3 -m pipeline audit

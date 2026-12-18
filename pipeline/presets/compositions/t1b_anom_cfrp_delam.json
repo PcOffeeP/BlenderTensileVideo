@@ -1,0 +1,19 @@
+{
+  "sample_id": "t1b_anom_cfrp_delam",
+  "title_zh": "Track 1B · 碳纤分层直楔与 Bullet 刚体崩断",
+  "track": "1B",
+  "archetype": "A07",
+  "variant": "pos",
+  "seed": 900000007,
+  "experiment": {
+    "material_specimen": "t700_cfrp_laminate_20tow",
+    "apparatus_clamp": "clamped_standard_120kN_mm",
+    "failure_rule": "cfrp_rigid_wedge_bullet_burst"
+  },
+  "production": {
+    "timeline": "cfrp_delam_20s_30fps",
+    "studio": "val_eevee_optical_lab_front",
+    "solver": "opencourant_explicit_arm64"
+  },
+  "overrides": {}
+}
