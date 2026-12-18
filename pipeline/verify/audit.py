@@ -270,9 +270,9 @@ def build_downstream_timeline_entry(
         "t_frac_pre": pts_table[f_pre] if f_pre is not None else None,
         "t_frac_post": pts_table[f_post] if f_post is not None else None,
         "authoritative_mode": (
-            "脆性断裂"
-            if (is_fractured and fr.mechanism in ("界面脱粘", "爆炸性断裂", "脆性断裂"))
-            else (fr.mechanism if (is_fractured and fr.mechanism in ("韧性断裂", "半脆半韧断裂")) else "无法判断")
+            fr.mechanism
+            if (is_fractured and fr.mechanism in ("脆性断裂", "韧性断裂", "半脆半韧断裂"))
+            else "无法判断"
         ),
         "authoritative_site": SITE_TO_DOWNSTREAM[fr.site_class] if is_fractured else "无法判断",
         "is_composite": ms.material_family == "复材",

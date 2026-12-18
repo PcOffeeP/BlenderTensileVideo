@@ -1719,11 +1719,11 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
         if k < 105:
             f[k] = 25.0 * (k / 104.0)
         elif k < 108:
-            f[k] = 23.0  # delam drop 1
+            f[k] = 25.0 - 2.0 * ((k - 104) / 3.0)  # gradual 3-step delam drop 1 (monotonic at 120 kN/mm, snaps back at 20 kN/mm)
         elif k < 126:
             f[k] = 23.0 + 4.0 * ((k - 107) / 18.0)
         elif k < 129:
-            f[k] = 25.5  # delam drop 2
+            f[k] = 27.0 - 1.5 * ((k - 125) / 3.0)  # gradual 3-step delam drop 2
         elif k <= 145:
             f[k] = 25.5 + 2.5 * ((k - 128) / 17.0)
         elif k <= 149:
@@ -1778,21 +1778,23 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
     u_sep = float(u[sep_i])
     jaw_1 = phys_1step.field_arrays["step_jaw_disp_mm"]
     k_m_def = spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm
-    # Reconstruct reachable monotonic equilibrium branch on k_m=120 to verify exact (u_jaw, F) pairing
-    ch_raw_1 = u + load_raw / k_m_def
-    reach_1 = [0]
-    ch_mx = float(ch_raw_1[0])
-    for k_r in range(1, sep_i):
-        if k_r > pk_i and load_raw[k_r] < 0.15 * pk:
-            break
-        if float(ch_raw_1[k_r]) >= ch_mx - 1e-12:
-            reach_1.append(k_r)
-            ch_mx = float(ch_raw_1[k_r])
+    # Verify every loaded step lies directly on an UNFILTERED adjacent raw OpenCourant segment (no gap bridging)
     for k_chk in range(phys_1step.num_steps):
         if phys_1step.loads_kN[k_chk] > 1e-5:
             assert float(jaw_1[k_chk]) < u_sep
-            assert abs(float(phys_1step.loads_kN[k_chk]) - float(np.interp(float(jaw_1[k_chk]), u[reach_1], load_raw[reach_1]))) < 1e-3
+            assert abs(float(phys_1step.loads_kN[k_chk]) - float(np.interp(float(jaw_1[k_chk]), u, load_raw))) < 1e-3
         assert abs((float(phys_1step.disps_mm[k_chk]) - float(jaw_1[k_chk])) - float(phys_1step.loads_kN[k_chk]) / k_m_def) < 1e-6
+
+    # Soft load frame (k_m=20 kN/mm) causes pre-peak delamination snap-back -> must fail loudly (no gap interpolation)
+    spec_soft_pre_snap = replace(
+        spec,
+        experiment=replace(
+            spec.experiment,
+            apparatus_clamp=replace(spec.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=20.0),
+        ),
+    )
+    with pytest.raises(ValueError, match="Pre-rupture snap-back instability"):
+        parse_opencourant_cfrp_results(csv_path, [vtk_path], spec_soft_pre_snap, meta)
 
     # Stiff load frame (k_m=2500 kN/mm) sustains monotonic 3-step collapse with exact (u_jaw, F) pairing
     spec_stiff3 = replace(
@@ -1823,6 +1825,39 @@ def test_cfrp_short_collapse_preserves_exact_interpolated_loads_without_overshoo
         assert abs(float(step_jaw[tear_idx + df]) - u_probe) < 1e-6
         expected_f = float(np.interp(u_probe, u, load_raw))
         assert abs(float(phys.loads_kN[tear_idx + df]) - expected_f) < 1e-6
+
+
+def test_downstream_authoritative_mode_aligns_explosive_and_debond_to_undetermined() -> None:
+    """Explosive fracture and interfacial debonding must export authoritative_mode='无法判断' (aligned with video_0040)."""
+    from pipeline.verify.audit import build_downstream_timeline_entry
+
+    cfrp = load_composition("t1b_anom_cfrp_delam")
+    pts = [i / 30.0 for i in range(600)]
+    f_post = round(cfrp.production.timeline.final_separation_s * cfrp.production.timeline.fps)
+
+    explosive_spec = replace(
+        cfrp,
+        experiment=replace(cfrp.experiment, failure_rule=replace(cfrp.experiment.failure_rule, mechanism="爆炸性断裂")),
+    )
+    entry_exp = build_downstream_timeline_entry(explosive_spec, pts)
+    assert entry_exp["authoritative_mode"] == "无法判断"
+    assert entry_exp["has_explosive_fracture"] is True
+    assert entry_exp["explosive_start_sec"] == pts[f_post]
+
+    debond_spec = replace(
+        cfrp,
+        experiment=replace(cfrp.experiment, failure_rule=replace(cfrp.experiment.failure_rule, mechanism="界面脱粘")),
+    )
+    entry_debond = build_downstream_timeline_entry(debond_spec, pts)
+    assert entry_debond["authoritative_mode"] == "无法判断"
+    assert entry_debond["has_explosive_fracture"] is False
+
+    brittle_spec = replace(
+        cfrp,
+        experiment=replace(cfrp.experiment, failure_rule=replace(cfrp.experiment.failure_rule, mechanism="脆性断裂")),
+    )
+    entry_brittle = build_downstream_timeline_entry(brittle_spec, pts)
+    assert entry_brittle["authoritative_mode"] == "脆性断裂"
 
 
 def test_slip_onset_precedes_load_peak_and_aligns_with_unclamped_pts(tmp_path: Path) -> None:
@@ -2082,8 +2117,9 @@ def test_cfrp_d4_invariance_compliance_and_whole_zone_site_checks(tmp_path: Path
     assert phys_p3.measured_deformation.min_neck_area_ratio == phys_p1.measured_deformation.min_neck_area_ratio
     assert phys_p3.measured_deformation.min_neck_area_ratio > 0.98
 
-    # (2) Machine compliance ch - jaw == F / k_m holds across all frames for both default 120 kN/mm and soft 2 kN/mm
-    for km in (120.0, 2.0):
+    # (2) Machine compliance ch - jaw == F / k_m holds across all frames for valid stiff frames;
+    #     ultra-soft frame (2 kN/mm) causing pre-peak delamination snap-back must fail loudly.
+    for km in (120.0, 250.0):
         spec_km = replace(
             base,
             experiment=replace(
@@ -2099,6 +2135,16 @@ def test_cfrp_d4_invariance_compliance_and_whole_zone_site_checks(tmp_path: Path
         jaw_km = npz_km["frame_jaw_disp_mm"]
         for i_f, r in enumerate(rows_km):
             assert abs((r["crosshead_disp_mm"] - float(jaw_km[i_f])) - r["load_kN"] / km) < 1e-4
+
+    spec_km_soft = replace(
+        base,
+        experiment=replace(
+            base.experiment,
+            apparatus_clamp=replace(base.experiment.apparatus_clamp, machine_stiffness_kN_per_mm=2.0),
+        ),
+    )
+    with pytest.raises(ValueError, match="Pre-rupture snap-back instability"):
+        parse_opencourant_cfrp_results(csv_p, vtks, spec_km_soft, meta)
 
     # (3) Whole-fracture-zone site_class rejects center=20mm when staggered tows cross gauge boundary ±25mm
     crossing = replace(

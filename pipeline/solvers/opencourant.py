@@ -1237,11 +1237,11 @@ def parse_opencourant_cfrp_results(
     is_fractured = fr.outcome == "完全断裂" and sep_raw_idx is not None
     prog_steps = max(1, fr.progression_steps or 1) if is_fractured else 1
 
-    # Choose the pre-rupture endpoint just before final catastrophic collapse.
+    # Choose the contiguous pre-rupture prefix [0 .. pre_end_raw] just before final catastrophic collapse.
     # Under finite machine stiffness k_m, a displacement-controlled monotonic crosshead ch = u + F/k_m
-    # can only traverse reachable equilibrium states (ch_raw >= running_ch_max); skip unreachable
-    # snap-back states so EVERY sampled pre-rupture state (u_k, F_k) is an exact solved state with
-    # ch_k = u_k + F_k / k_m strictly non-decreasing and u_jaw_k = u_k <= u_pre_end < u_sep.
+    # must stay non-decreasing across every adjacent raw step up to peak load; if a soft frame causes
+    # crosshead snap-back during a pre-peak delamination drop, fail loudly rather than skipping points
+    # and linearly interpolating across the unreachable gap.
     a0 = ms.area0_mm2
     E0 = ms.elastic_modulus_MPa
     nu = ms.poisson_ratio
@@ -1250,20 +1250,30 @@ def parse_opencourant_cfrp_results(
 
     raw_limit = (sep_raw_idx - 1) if sep_raw_idx is not None else (len(u_raw) - 1)
     ch_raw_all = u_raw + load_raw / k_m
-    reachable_idx: list[int] = [0]
+    pre_end_raw = 0
     ch_run_max = float(ch_raw_all[0])
     for k in range(1, raw_limit + 1):
         if k > peak_idx and load_raw[k] < 0.15 * peak_load:
             break
-        if float(ch_raw_all[k]) >= ch_run_max - 1e-12:
-            reachable_idx.append(k)
-            ch_run_max = float(ch_raw_all[k])
-    if len(reachable_idx) < 4:
+        if float(ch_raw_all[k]) < ch_run_max - 1e-12:
+            if k <= peak_idx:
+                raise ValueError(
+                    f"Pre-rupture snap-back instability at raw step {k} "
+                    f"(u={float(u_raw[k]):.4f} mm, F={float(load_raw[k]):.3f} kN, "
+                    f"ch={float(ch_raw_all[k]):.4f} mm < ch_max={ch_run_max:.4f} mm at "
+                    f"machine_stiffness={k_m} kN/mm) for {spec.sample_id!r}: "
+                    f"monotonic crosshead cannot traverse a pre-peak delamination snap-back gap "
+                    f"without fabricating interpolated states; increase machine_stiffness_kN_per_mm."
+                )
+            # Post-peak catastrophic snap-back onset: stop contiguously before the jump
+            break
+        pre_end_raw = k
+        ch_run_max = float(ch_raw_all[k])
+    if pre_end_raw < 3:
         raise ValueError(
-            f"OpenCourant CFRP has fewer than 4 reachable monotonic crosshead equilibrium states "
+            f"OpenCourant CFRP has fewer than 4 contiguous monotonic crosshead equilibrium states "
             f"at machine_stiffness={k_m} kN/mm for {spec.sample_id!r}."
         )
-    pre_end_raw = reachable_idx[-1]
     u_pre_end = float(u_raw[pre_end_raw])
 
     # Detect actual solved pre-collapse load-drop events inside [0 .. pre_end_raw] using
@@ -1295,12 +1305,12 @@ def parse_opencourant_cfrp_results(
                 local_pk = fk
                 local_pk_idx = k
 
-    # Resample pre-rupture OpenCourant response strictly along reachable equilibrium states (u_eq, f_eq).
-    # Because ch_eq = u_eq + f_eq/k_m is non-decreasing on every interval, linear interpolation of (u, f)
-    # automatically preserves ch_k = u_k + f_k/k_m monotonicity AND exact (u_k, f_k) solved pairing!
+    # Resample pre-rupture OpenCourant response strictly along the contiguous prefix [0 .. pre_end_raw].
+    # Every adjacent raw segment [k, k+1] has non-decreasing ch = u + F/k_m with zero skipped holes,
+    # so linear interpolation of (u, f) stays strictly on solved adjacent segments and preserves ch monotonicity.
     n_pre = 240
-    src_u_pre = u_raw[reachable_idx]
-    src_f_pre = load_raw[reachable_idx]
+    src_u_pre = u_raw[: pre_end_raw + 1]
+    src_f_pre = load_raw[: pre_end_raw + 1]
     u_pre_grid = np.linspace(0.0, u_pre_end, n_pre + 1)
     f_pre_grid = np.interp(u_pre_grid, src_u_pre, src_f_pre)
     f_pre_grid[0] = 0.0
