@@ -147,3 +147,30 @@ python3 scripts/steel_flat.py "$out" finish
 - **科学边界**　有限元给出弹性柔度和节点场。滑移采用等效界面定律，未求解真实齿面接触。尤其 B 最后咬合长度很短，局部压溃、切削或提前滑脱可能改变结果。钢板仅作小变形线弹性估计。按同一横梁位置检查释放的弹性能能否覆盖滑动功，多余能量视为耗散。忽略惯性和振动，不能推出真实脱夹时长、局部应力和极限载荷。
 - **画面和对照**　从零计帧，F60 和 F61 展示失稳前后两个平衡态。用自由段两边和顶面节点驱动钢板，夹内延伸段随端面平移，固定名义厚度。摄影棚的 16 mm 用于夹具外观和下端，浅夹长度见成片同名 JSON。咬痕、标线和微距灯光用于识别相对移动。两机位核对求值几何、夹口和壳体净空。locked_check 保留同几何无滑移关键帧，驱动封顶于 10.5 kN 对应行程以避免拉过弹性范围。此对照只检验单纯伸长导致的标线相对移动。
 - **查看**　AB.mp4 依次展示 A、B。每个子目录的 flat_*.mp4 为无标注全景，_detail 为固定微距，_sync 为带曲线的对照。motion.npz 保存演示状态，stiff.npz 保存较硬夹具的对照，pixels.csv 来自编码后的微距画面。先看上夹口黑线和夹边是否错位，再看重新跟随或持续脱离。
+
+### 三条完整金属单端失夹预览
+
+每条 12 秒、30 fps。A 和 B 用平直 Q235B 钢板，分别表现突滑后重新咬合、浅夹后完全脱出。C 沿用偏心薄钢带的求解结果，撤去上端侧向约束后发生回弹。三条下端固定、试样连续。属于独立动作预览，用户对画面和标签的确认分开记录。摄影棚预设中的 val 不分配评测用途。
+
+复现需要此前两次试制的本机归档。将 `data` 指向含有 `steel-flat/final/{a,b}` 和 `steel-abc/cs` 的目录。保留各自的同名 JSON 和所列全部文件。若从上面两节重新生成，按这些相对路径放置。使用 CalculiX 2.23、Blender 5.2.1、FFmpeg、ffprobe 和安装了 NumPy、Pillow、OpenCV 的 Python。对照片排版使用 macOS 的 Hiragino Sans GB、Helvetica Neue、Menlo。复现目录与源片目录分开。
+
+```bash
+data=_work/a11-slip
+out=_work/a11-reproduction/steel-complete
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+python3 scripts/steel_complete.py "$data" "$out/jobs"
+"$blender" --background --factory-startup --python-exit-code 1 \
+    --python scripts/steel_complete_render.py -- "$out/jobs" ABC --geometry
+"$blender" --background --factory-startup --python-exit-code 1 \
+    --python scripts/steel_complete_render.py -- "$out/jobs" ABC --locked
+"$blender" --background --factory-startup --python-exit-code 1 \
+    --python scripts/steel_complete_render.py -- "$out/jobs" ABC
+python3 scripts/steel_complete_review.py "$out"
+```
+
+- **如何看**　`release/clean/` 为完整全景，`detail/` 为固定上夹口机位，均为 1440 × 1080。无标注的 `paired/` 将两机位同帧裁切并排。根目录的 A、B、C 为 1920 × 1080 同步对照片，曲线只供复核。根目录和 `paired/` 各有一条 ABC 连播。另有 `compare.mp4` 同步三条微距。C 的截面、镜头和力的定义与 A、B 不同。
+- **时间**　从零计帧。F24 开始加载，F239 到 F240 展示主要变化，F333 后保持末态。B 和 C 的相对滑移早于 8 秒。首个相对轴向位移超过 0.02 mm 的帧仅用于记录，不能当作实验起滑标准。A 的突滑提示保留 12 帧以便读字，平衡态切换在相邻两帧内完成。全程无断裂帧。
+- **运动来源**　A、B 校验旧归档并重新求 1 kN 单位解，按新行程逐帧解上节的等效界面定律，保持刚度和突滑前后的平衡态。B 的相对位移包含脱出后空行程。C 重读原始 OpenCourant 历史，保留原 F73 至 F88 的求解步和节点场作为本片 F236 至 F251，前后调整采样间隔。C 的力取上夹接触切向冲量 Z 分量的负时间导数，取非负部分，画面显示 N。它不含法向项，不能当作整机载荷。通道顺序参见 [Altair 接触输出说明](https://2021.help.altair.com/2021/hwsolvers/rad/topics/solvers/rad/th_inter_starter_r.htm)。CSV 的力列统一为 kN。
+- **求值检查**　`geometry.json` 记录试样表面连接、下端重叠、夹爪法向绘制间隙和壳体净距。固定拓扑检查面邻接，逐帧用变形环顺序排查折叠，用两次渲染和独立求值记录比对标距、端面、上下夹口。检查对正安装件在轴向的接合和横向包围盒重合，范围包括夹爪与壳体、传力杆与横梁、下支座与底板。未做全机连续碰撞分析。各片同名 JSON 的 `embed_mm` 记录上端名义夹入深度。`curve.csv` 的 `signed_gap_mm` 按端面最高点逐帧计算，负值表示仍有夹入量，正值表示已分开。C 名义夹入 3 mm，偏心定位后首帧夹入量约 3.042 mm。摄影棚的 16 mm 用于下端及夹具外形，运动由 `motion.npz` 提供。
+- **视觉对照**　`tracking.csv` 来自最终编码的两机位。全景跟踪上下夹具的局部纹理，微距跟踪夹口和试样表面黑线。`--locked` 只生成无相对滑移的光学参照帧。A、B 保留相同的钢板变形，让上夹具跟随端面。C 保持初始偏心形状与截面倾角，只沿轴向跟随截面中心运动。这组参照只检查单纯伸缩和投影带来的偏差，未重算另一套夹持动力学。
+- **定量边界**　A、B 忽略惯性和局部压溃，机架和夹具刚度未经标定。C 存在质量缩放、阻尼和作者设定的偏置释放，原算例末段 DM/M 约 0.429、ERR 约 −99.9%。重排时间与重新采样可能改变画面曲线的采样峰值。三条均不能外推真实脱夹时长、极限载荷或实机误差。
