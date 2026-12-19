@@ -126,6 +126,8 @@ def run_blender_render(spec_json: Path, out_dir: Path, *, render_video: bool = F
         fps = tl.fps
         f_load_start = round(tl.load_start_s * fps)
         stationary_from = spec.total_frames
+        if spec.experiment.apparatus_clamp.slip_mode != "natural":
+            stationary_from = int(pkg.summary["travel_end_frame"])
         if tl.final_separation_s is not None:
             f_sep = round(tl.final_separation_s * fps)
             f_coast_end = f_sep + round((tl.coasting_duration_s + 0.5) * fps) + 45

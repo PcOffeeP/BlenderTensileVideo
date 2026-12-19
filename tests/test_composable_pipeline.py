@@ -2269,3 +2269,186 @@ def test_slip_nodal_th_drives_onset_and_overrides_and_nonblocking_guards(tmp_pat
     pkg_slip = schedule_render_trajectory(slip, phys_fast, tmp_path / "slip_id_guard", plot_checkup=False)
     with pytest.raises(ValidationError, match="Sample identity"):
         merge_render_spec(replace(slip, variant="neg"), pkg_slip)
+
+
+@pytest.mark.parametrize("mode", ["gradual", "sudden"])
+def test_a11_loss_recoil_then_geometric_exit(tmp_path: Path, mode: str) -> None:
+    spec = load_composition(f"t1b_a11_{mode}")
+    starter, engine, meta = build_opencourant_rad_deck(spec)
+    assert f"{meta['release_end_ms']:20.8f}{0.:20.8f}" in starter
+    assert "/TFILE/4\n            0.050000" in engine
+    assert meta["release_jaw_mm"] == pytest.approx(11.6 if mode == "gradual" else 0.576)
+    assert spec.production.timeline.displacement_profile == "分阶段变化"
+    assert spec.experiment.failure_rule.machine_stop_rule == "短续行自动停机"
+    natural = load_composition("t1b_anom_unclamped_slip")
+    assert natural.experiment.apparatus_clamp.slip_mode == "natural"
+    assert natural.production.timeline.displacement_profile == "近似匀速"
+    assert natural.experiment.failure_rule.machine_stop_rule == "全程不停"
+    for patch, reason in [
+        ({"timeline": {"displacement_profile": "近似匀速"}}, "displacement_profile"),
+        ({"failure_rule": {"machine_stop_rule": "全程不停"}}, "machine_stop_rule"),
+        ({"failure_rule": {"coasting_disp_mm": 0.0}}, "coasting"),
+        ({"timeline": {"coasting_duration_s": 0.0}}, "coasting"),
+    ]:
+        with pytest.raises(ValidationError, match=reason):
+            load_composition(spec.sample_id, overrides=patch)
+
+    path = tmp_path / "release.csv"
+    # Start with the natural pullout fixture. Its late unloading must be rejected.
+    _write_synthetic_slip_th_csv(path, meta)
+    with pytest.raises(ValueError, match="sustained unloading"):
+        parse_opencourant_slip_results(path, spec, meta)
+    with path.open() as f:
+        header, *rows = csv.reader(f)
+    t = np.array([float(row[0]) for row in rows])
+    loss = np.searchsorted(t, meta["release_end_ms"])
+    impulse = 0.0
+    for i, row in enumerate(rows):
+        if meta["t_clamp"] < t[i] and i < loss:
+            impulse -= min(1.0, (t[i] - meta["t_clamp"]) / 4) * 0.2
+        row[29] = str(impulse)
+        row[30] = str(min(0.08, float(row[32]) / 5) * 0.75 ** max(0, i - loss))
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows([header, *rows])
+    phys = parse_opencourant_slip_results(path, spec, meta)
+    assert phys.summary["unload_step_idx"] < phys.summary["pullout_step_idx"]
+    pkg = schedule_render_trajectory(spec, phys, tmp_path, plot_checkup=False)
+    assert verify_trajectory_physics(pkg)["physics_ok"]
+    summary = pkg.summary
+    start, zero, clear = (summary[k] for k in ("slip_onset_frame", "unload_frame", "pullout_frame"))
+    if mode == "sudden":
+        assert 2 <= zero - start <= 4  # Loss of grip remains abrupt.
+        assert clear - zero > spec.production.timeline.fps
+    else:
+        assert clear - zero == 3 and clear - start > 100
+    curve = load_curve_csv_rows(pkg.csv_path)
+    end = summary["travel_end_frame"]
+    ch = np.array([r["crosshead_disp_mm"] for r in curve])
+    assert end - clear == round(spec.production.timeline.coasting_duration_s * spec.production.timeline.fps)
+    assert np.all(np.diff(ch[clear:end + 1]) > 0)
+    assert ch[end] - ch[clear] == pytest.approx(spec.experiment.failure_rule.coasting_disp_mm)
+    assert end < len(ch) - 1 and np.all(ch[end:] == ch[end])
+    assert curve[zero - 1]["load_kN"] > 0
+    assert all(r["load_kN"] == 0 for r in curve[zero:])
+    timeline = build_downstream_timeline_entry(pkg.populated_spec, [r["time_sec"] for r in curve])
+    assert timeline["unclamped_start_sec"] == curve[start]["time_sec"]
+    assert timeline["source_state"] == "未断裂" and timeline["fracture_frame_post"] is None
+    data = dict(np.load(pkg.npz_path))
+    assert data["frame_tip_mm"][zero] > data["frame_tip_mm"][zero+1] > data["frame_tip_mm"][clear]
+    assert data["frame_rem_contact_mm"][zero] == 0 and not data["frame_is_pulled_out"][zero]
+    if mode == "sudden":
+        assert summary["max_crosshead_disp_mm"] == phys.summary["max_crosshead_disp_mm"]
+        assert summary["rendered_max_crosshead_disp_mm"] == max(ch) < summary["max_crosshead_disp_mm"]
+        jaw = data["frame_jaw_disp_mm"]
+        assert np.abs(np.diff(jaw)).max() <= 0.4
+        assert jaw[zero + 3] - jaw[zero] < 1.0
+        assert np.all(np.diff(jaw[clear:end + 1], n=2) < 0)
+        assert np.ptp(np.diff(jaw[zero + 1:clear + 1])) < 1e-6
+        fast = replace(spec.production.timeline, coasting_duration_s=0.25)
+        with pytest.raises(ValidationError, match="jaw speed"):
+            schedule_render_trajectory(replace(spec, production=replace(spec.production, timeline=fast)),
+                                       phys, tmp_path / "too_fast", plot_checkup=False)
+        # Regression: moving most of the embed in two frames must fail even
+        # if the slip and crosshead channels have been changed in lockstep.
+        for key in ("frame_jaw_disp_mm", "frame_crosshead_mm", "frame_slip_mm"):
+            data[key][zero + 2] += 7.5
+        np.savez(pkg.npz_path, **data)
+        with pytest.raises(AssertionError, match="jaw speed"):
+            verify_trajectory_physics(pkg)
+        for key in ("frame_jaw_disp_mm", "frame_crosshead_mm", "frame_slip_mm"):
+            data[key][zero + 2] -= 7.5
+    data["frame_tip_mm"][clear] += 5.0
+    np.savez(pkg.npz_path, **data)
+    with pytest.raises(AssertionError, match="recoil|Tip geometry"):
+        verify_trajectory_physics(pkg)
+
+    too_late = replace(spec.production.timeline, first_event_s=spec.production.timeline.duration_s - 0.3)
+    with pytest.raises(ValidationError, match="Insufficient frames"):
+        schedule_render_trajectory(replace(spec, production=replace(spec.production, timeline=too_late)),
+                                   phys, tmp_path, plot_checkup=False)
+
+
+def test_a11_invalid_release_config() -> None:
+    for cid, mode in (("t1a_metal_ductile_fea", "gradual_release"), ("t1b_a11_sudden", "typo")):
+        with pytest.raises(ValidationError, match="slip_mode"):
+            load_composition(cid, overrides={"apparatus_clamp": {"slip_mode": mode}})
+
+
+def test_recoil_preview_requires_specimen_motion(tmp_path: Path) -> None:
+    spec = load_composition("t1b_a11_recoil")
+    with pytest.raises(ValidationError, match="preview only"):
+        validate_sample(replace(spec, archetype="A11"))
+    with pytest.raises(ValidationError, match="quarter gauges"):
+        load_composition(spec.sample_id, overrides={"material_specimen": {"gauge_span_mm": [-25, 25]}})
+    deck, _, meta = build_opencourant_rad_deck(spec)
+    assert all(name in deck for name in ("Axis_06", "Axis_18", "JawFront", "JawBack"))
+    coords = np.loadtxt(deck.split("/NODE\n")[1].split("/BRICK/1")[0].splitlines())
+    elements = np.loadtxt(deck.split("/BRICK/1\n")[1].split("/BRICK/2")[0].splitlines(), dtype=int)
+    nodes = coords[np.isin(coords[:, 0], elements[:, 1:])]
+    nx, ny, nz_free, nz_embed = spec.production.solver.fea_mesh_resolution
+    z = np.unique(nodes[:, 3])
+    lip = spec.experiment.material_specimen.free_length_mm / 2
+    assert (len(np.unique(nodes[:, 1])) - 1, len(np.unique(nodes[:, 2])) - 1) == (nx, ny)
+    assert (sum(z < lip), sum(z > lip)) == (nz_free, nz_embed)
+    assert len(elements) == nx * ny * (nz_free + nz_embed)
+    bad = replace(spec.production.solver, fea_mesh_resolution=(8, 4, 24, 16))
+    with pytest.raises(ValueError, match="mesh metadata"):
+        build_opencourant_rad_deck(replace(spec, production=replace(spec.production, solver=bad)))
+    # Synthetic TH channels exercise data plumbing only. Traction vanishes
+    # before the tip clears, and both gauges keep moving after clearance.
+    t = np.arange(0, meta["t_end"], 0.05)
+    start, trigger = meta["t_clamp"], meta["release_start_ms"]
+    ramp = np.clip((t - start) / (trigger - start), 0, 1)
+    jaw = 13.75 * ramp + 0.2 * np.clip(t - trigger, 0, 1)
+    tip = np.interp(t - trigger, [-1, 0, 0.5, 1, 1.5, 3], [11, 11, 7, 1, -0.3, 0]) * ramp
+    pinch = np.where(t < trigger + 0.4, 0.08, 0)
+    channels = {
+        "time": t, "INTERNAL ENERGY": np.ones_like(t), "KINETIC ENERGY": np.where(t > trigger, 0.2, 0.01),
+        "FRICTIONAL CONTACT ENERGY": t * 0,
+        **{f"Grip_Contact_Force {i}": t * 0 for i in range(5)},
+        "Grip_Contact_Force 5": -np.cumsum(0.05 * 0.4 * ramp * (t < trigger + 0.45)),
+        "Jaw_Lip": jaw, "Bar_Lip": tip, "Bar_Top": tip, "JawFront": pinch, "JawBack": -pinch,
+        **{f"Axis_{i:02d}": tip * i / 24 for i in range(1, 24)},
+        **{f"Face_{side}_{i}": t * 0 for side in "FB" for i in range(45)},
+    }
+    path = tmp_path / "recoil.csv"
+
+    def parse():
+        with path.open("w", newline="") as fp:
+            writer = csv.writer(fp)
+            writer.writerow(channels.keys())
+            writer.writerows(zip(*channels.values()))
+        return parse_opencourant_slip_results(path, spec, meta)
+
+    phys = parse()
+    pkg = schedule_render_trajectory(spec, phys, tmp_path, plot_checkup=False)
+    assert verify_trajectory_physics(pkg)["physics_ok"]
+    pts = np.arange(spec.total_frames) / spec.production.timeline.fps
+    entry = build_downstream_timeline_entry(pkg.populated_spec, pts, slip_onset_frame=pkg.summary["slip_onset_frame"])
+    assert entry["fold_assignment"] == {} and entry["has_unclamped"] and entry["fracture_frame_post"] is None
+    start_frame = pkg.summary["release_frame"]
+    clear = pkg.summary["pullout_frame"]
+    data = dict(np.load(pkg.npz_path))
+    assert data["frame_eps_uni"][clear] > 0
+    assert data["frame_tip_mm"][clear] + 8 < data["frame_jaw_disp_mm"][start_frame]
+    axis = data["frame_axis_mm"]
+    axis[clear, 18] += 1
+    np.savez(pkg.npz_path, **data)
+    with pytest.raises(AssertionError, match="gauge recoil"):
+        verify_trajectory_physics(pkg)
+    axis[clear, 18] -= 1
+    # Even consistent relative slip and force cannot justify a stationary
+    # specimen if the entire exit was generated by raising the grip.
+    tip_shift = data["frame_tip_mm"][start_frame] - data["frame_tip_mm"][start_frame:]
+    for key in ("frame_tip_mm", "frame_jaw_disp_mm", "frame_slip_mm", "frame_crosshead_mm"):
+        data[key][start_frame:] += tip_shift
+    np.savez(pkg.npz_path, **data)
+    with pytest.raises(AssertionError, match="original jaw"):
+        verify_trajectory_physics(pkg)
+    channels["Face_F_1"][-1] = -0.05
+    with pytest.raises(ValueError, match="normal clearance"):
+        parse()
+    channels["Face_F_1"][-1] = 0
+    channels["KINETIC ENERGY"][int((trigger - 1) / 0.05)] = 0.2
+    with pytest.raises(ValueError, match="quasi-static"):
+        parse()

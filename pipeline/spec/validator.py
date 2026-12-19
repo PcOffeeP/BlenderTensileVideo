@@ -238,6 +238,21 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             f"OpenCourant solver requires a pinned sha256 opencourant_digest (empty/None disables pinning); got {sv.opencourant_digest!r}",
         )
 
+    _check(ac.slip_mode in ("natural", "gradual_release", "sudden_release", "specimen_recoil"), "Invalid slip_mode")
+    if ac.slip_mode != "natural":
+        _check(ac.clamp_state == "未夹紧", "Release slip_mode requires 未夹紧")
+        _check(ac.serration_pitch_mm > 0, "Invalid release serration pitch")
+        if ac.slip_mode == "specimen_recoil":
+            _check(spec.archetype == "recoil_preview" and spec.pool == "val" and spec.variant == "pos",
+                   "Recoil is a preview only, outside A11 batch admission")
+            _check(ms.preset_id == "elastic_polymer_strip" and ms.material_family == "高分子"
+                   and ms.profile == "平板" and (g0, g1) == (-half_free / 2, half_free / 2)
+                   and sc.surface_finish == "丝光高分子", "Recoil requires the polymer strip and quarter gauges")
+            _check(0 < fr.coasting_disp_mm <= 0.05 * ac.embed_length_mm
+                   and round(tl.coasting_duration_s * tl.fps) == 3, "Invalid recoil coast")
+        else:
+            _check(ms.material_family == "金属" and ms.profile == "平板" and ms.yield_stress_MPa is not None,
+                   "Release slip_mode requires an elastic metal plate with a yield limit")
     if ac.clamp_state == "未夹紧":
         _check(
             sv.backend == "opencourant",
@@ -262,7 +277,12 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
     # 5. Director Timeline Bounds (ProductionSpec.timeline)
     is_slip_driver = ac.clamp_state == "未夹紧"
     is_cfrp_driver = (not is_slip_driver) and (ms.material_family == "复材") and (sv.backend == "opencourant")
-    if is_slip_driver or is_cfrp_driver:
+    if ac.slip_mode != "natural":
+        _check(tl.displacement_profile == "分阶段变化", "Release requires displacement_profile='分阶段变化'")
+        _check(fr.machine_stop_rule == "短续行自动停机", "Release requires machine_stop_rule='短续行自动停机'")
+        _check(0.0 < fr.coasting_disp_mm < max(6.0, 0.375 * ac.embed_length_mm)
+               and round(tl.coasting_duration_s * tl.fps) >= 1, "Invalid release coasting distance or duration")
+    elif is_slip_driver or is_cfrp_driver:
         driver_label = "unclamped slip (rigid_slide)" if is_slip_driver else "CFRP laminate (multi_tow_rigid)"
         _check(
             tl.displacement_profile == "近似匀速",
