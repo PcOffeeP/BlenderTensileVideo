@@ -66,12 +66,14 @@ def make_source(sid, split):
     broken = split != "curves"
     return dict(source_id=sid, material_type="复材", is_composite=True, fold_assignment={"fold_0": "train"},
                 qa_status="pending", duration_sec=0.75, total_frames=3, source_state="发生断裂" if broken else "未断裂",
-                authoritative_mode="韧性断裂", authoritative_site="标距内", has_explosive_fracture=False,
+                authoritative_mode="韧性断裂", authoritative_site="标距内",
+                has_delamination=False, has_unclamped=False, has_explosive_fracture=False,
                 fracture_frame_pre=1 if broken else None, fracture_frame_post=2 if broken else None,
                 t_frac_pre=0.25 if broken else None, t_frac_post=0.5 if broken else None,
                 necking_status="has_necking" if broken else "pending", necking_site=None,
                 t_necking_start=0.0 if broken else None, video_anomaly_spans=[[0.0, 0.25], [0.25, 0.75]],
-                state_unjudgeable_spans=[[0.25, 0.75]], audit_flags=["simulated_fracture_boundary",
+                video_anomaly_unknown_spans=[], state_unjudgeable_spans=[[0.25, 0.75]],
+                audit_flags=["simulated_fracture_boundary",
                     "synthetic_candidate_pending_visual_and_material_review", "synthetic_roi34_machine_candidates_only"])
 
 
@@ -93,7 +95,8 @@ def legacy(tmp_path_factory):
             row = dict(id=sid, timestamp_sec=PTS, time_base="1/16384", frame_ticks=4096, pts_sha256="legacy")
             rows.append(row)
             m = dict(id=sid, video=f"videos/{sid}.mp4", sha256=sha(video), bytes=video.stat().st_size,
-                     width=192, height=256, frames=3, fps=4, rig=rig, physics=str(rig) * 64, pts_sha256="legacy")
+                     width=192, height=256, frames=3, fps=4, rig=rig, physics=str(rig) * 64, pts_sha256="legacy",
+                     prefix_count=3, replay_count=5, png_count=16, png_bytes=4096)
             if split == "curves":
                 (base / "curves").mkdir()
                 curve = base / f"curves/{sid}.csv"
@@ -104,7 +107,10 @@ def legacy(tmp_path_factory):
                     (base / extra).write_bytes(b"extra")
             members.append(m)
         write(base / "timeline_v2.json", {"sources": [make_source(sid, split) for sid in ids]})
-        (base / "labels.csv").write_bytes(b"\xfflegacy labels")
+        (base / "labels.csv").write_text(
+            "id,现象_颈缩\n" + "".join(f"{sid},{'是' if split != 'curves' else '否'}\n" for sid in ids),
+            encoding="utf-8",
+        )
         if split != "train":
             write(base / "manifest.json", dict(members=members, schema_version="tensile-jev-4head/2", heads={}, disabled_slots=[]))
             with gzip.open(base / "timestamps.jsonl.gz", "wt") as f:
@@ -512,3 +518,104 @@ def test_review_fixes_fracture_mode_int_frame_and_legacy_keys(data):
     for split in ("validation", "test", "curves"):
         for member in read(data / split / "manifest.json")["members"]:
             assert not (set(member) & {"prefix_count", "replay_count", "png_count", "png_bytes"})
+
+
+def test_pr12_review_regressions_pending_evidence_unfractured_necking_and_boundary_reviewed(legacy, data, tmp_path):
+    # BLOCK #1: pending necking without labels.csv 现象_颈缩='否'/'无法判断' evidence must fail-closed
+    for target_split in ("train", "curves"):
+        src_copy = shutil.copytree(legacy, tmp_path / f"no_ev_{target_split}")
+        tl_p = src_copy / target_split / "timeline_v2.json"
+        tl = read(tl_p)
+        tl["sources"][0]["necking_status"] = "pending"
+        tl["sources"][0]["t_necking_start"] = None
+        tl["sources"][0]["necking_site"] = None
+        write(tl_p, tl)
+        (src_copy / target_split / "labels.csv").write_text("id,现象_颈缩\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="missing labels.csv"):
+            migrate(src_copy, tmp_path / f"out_no_ev_{target_split}")
+
+    # BLOCK #2: unfractured has_necking must NOT copy authoritative_site; explicit distinct necking_site preserved
+    src_b2 = shutil.copytree(legacy, tmp_path / "src_b2")
+    ctl_p = src_b2 / "curves/timeline_v2.json"
+    ctl = read(ctl_p)
+    ctl["sources"][0].update(
+        source_state="未断裂",
+        authoritative_site="标距内",
+        necking_status="has_necking",
+        t_necking_start=0.0,
+        necking_site=None,
+    )
+    write(ctl_p, ctl)
+    ttl_p = src_b2 / "train/timeline_v2.json"
+    ttl = read(ttl_p)
+    ttl["sources"][0]["necking_site"] = "夹持根部"
+    write(ttl_p, ttl)
+    out_b2 = tmp_path / "out_b2"
+    migrate(src_b2, out_b2)
+    migrated_curve = read(out_b2 / "curves/timeline_v2.json")["sources"][0]
+    assert migrated_curve["authoritative_site"] is None
+    assert migrated_curve["necking_site"] == "无法判断"
+    assert read(out_b2 / "train/timeline_v2.json")["sources"][0]["necking_site"] == "夹持根部"
+
+    # BLOCK #3: reviewed range-fracture & uncertain sources require boundary_reviewed is True (6 cases)
+    for case in ("range_fracture", "uncertain"):
+        for boundary_val in ("missing", False, True):
+            d = shutil.copytree(data, tmp_path / f"b3_{case}_{boundary_val}")
+            vtl_p = d / "validation/timeline_v2.json"
+            vtl = read(vtl_p)
+            for s in vtl["sources"]:
+                s.update(
+                    qa_status="reviewed",
+                    review_version=2,
+                    anomaly_reviewed=True,
+                    delamination_reviewed=True,
+                    source_video_anomaly_unknown=False,
+                    source_video_anomaly_unlocalized=False,
+                    video_anomaly_unknown_spans=[],
+                    boundary_reviewed=True,
+                )
+            s0 = vtl["sources"][0]
+            if case == "range_fracture":
+                s0.update(
+                    source_state="发生断裂",
+                    t_frac_pre=None,
+                    t_frac_post=None,
+                    fracture_frame_pre=None,
+                    fracture_frame_post=None,
+                    fracture_range_lower_sec=0.25,
+                    fracture_range_upper_sec=0.5,
+                )
+            else:
+                s0.update(
+                    source_state="无法判断",
+                    t_frac_pre=None,
+                    t_frac_post=None,
+                    fracture_frame_pre=None,
+                    fracture_frame_post=None,
+                    fracture_range_lower_sec=0.25,
+                    fracture_range_upper_sec=None,
+                    authoritative_mode=None,
+                    authoritative_site=None,
+                )
+            if boundary_val == "missing":
+                s0.pop("boundary_reviewed", None)
+            else:
+                s0["boundary_reviewed"] = boundary_val
+            write(vtl_p, vtl)
+            vm_p = d / "validation/manifest.json"
+            vm = read(vm_p)
+            vm["acceptance"] = dict(
+                status="human_accepted",
+                method="full_human_review",
+                sampled_n=2,
+                error_count=0,
+                reviewed_at="2026-12-21T15:00:00Z",
+                notes="ok",
+            )
+            write(vm_p, vm)
+            refresh(d, "validation")
+            if boundary_val is True:
+                vd.validate_dataset(d)
+            else:
+                with pytest.raises(ValueError, match="boundary_reviewed"):
+                    vd.validate_dataset(d)

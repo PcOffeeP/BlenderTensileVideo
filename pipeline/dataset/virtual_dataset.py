@@ -123,10 +123,14 @@ def _source(s, pts, role, vocab, human):
     if s["source_state"] == "发生断裂":
         _check(low is not None and high is not None and low < high, f"{name} fractured bounds")
         _check(mode in vocab["fracture_modes"] and site in vocab["fracture_sites"], f"{name} fractured mode/site")
+        if qa == "reviewed" and not precise:
+            _check(s.get("boundary_reviewed") is True, f"{name} boundary_reviewed")
     elif s["source_state"] == "未断裂":
         _check(low is high is None and mode is site is None and s.get("has_explosive_fracture") is not True, name)
     else:
         _check(high is None, f"{name} uncertain upper bound")
+        if qa == "reviewed":
+            _check(s.get("boundary_reviewed") is True, f"{name} boundary_reviewed")
     _check(s["necking_status"] in vocab["necking_statuses"], f"{name} necking_status")
     neck = s.get("t_necking_start")
     if s["necking_status"] == "has_necking":
@@ -134,28 +138,30 @@ def _source(s, pts, role, vocab, human):
         _check(s["source_state"] == "未断裂" or (low is not None and neck <= low), f"{name} necking_start")
     else:
         _check(neck is s["necking_site"] is None, name)
-    has_delam, delam_onset = s.get("has_delamination"), s.get("delamination_start_sec")
+    _check("has_delamination" in s and "has_unclamped" in s and "has_explosive_fracture" in s, f"{name} explicit aux keys")
+    has_delam, delam_onset = s["has_delamination"], s.get("delamination_start_sec")
     if not s["is_composite"]:
         _check(has_delam is False and delam_onset is None, f"{name} non-composite delamination")
     else:
         _check((has_delam is None or type(has_delam) is bool) and ((has_delam is True) == (delam_onset is not None)), f"{name} delamination")
-    has_unclamped, unclamped_onset = s.get("has_unclamped"), s.get("unclamped_start_sec")
+    has_unclamped, unclamped_onset = s["has_unclamped"], s.get("unclamped_start_sec")
     _check((has_unclamped is None or type(has_unclamped) is bool)
            and ((has_unclamped is True) == (unclamped_onset is not None)), f"{name} unclamped")
-    _check(s.get("has_explosive_fracture") is None or type(s.get("has_explosive_fracture")) is bool, f"{name} explosive")
+    _check(s["has_explosive_fracture"] is None or type(s["has_explosive_fracture"]) is bool, f"{name} explosive")
+    _check(_finite(duration) and duration > pts[-1] and s["total_frames"] == len(pts)
+           and _finite(s["fps"]) and s["fps"] > 0, name)
     for key in ("t_frac_pre", "t_frac_post", "fracture_range_lower_sec", "fracture_range_upper_sec",
                 "t_necking_start", "delamination_start_sec", "unclamped_start_sec"):
         t = s.get(key)
-        _check(t is None or (_finite(t) and t in pts), f"{name} {key}")
+        _check(t is None or (_finite(t) and 0 <= t < duration and t in pts), f"{name} {key}")
     for side in ("pre", "post"):
         idx, t = s.get("fracture_frame_" + side), s.get("t_frac_" + side)
         if idx is not None or t is not None:
             _check(type(idx) is int and 0 <= idx < len(pts) and pts[idx] == t, f"{name} fracture_frame_{side}")
-    _check(_finite(duration) and duration >= pts[-1] and s["total_frames"] == len(pts)
-           and _finite(s["fps"]) and s["fps"] > 0, name)
     anomalies, unknown = s["video_anomaly_spans"], s["state_unjudgeable_spans"]
-    _check(isinstance(anomalies, list) and isinstance(unknown, list), f"{name} spans")
-    for start, stop in anomalies + unknown:
+    unknown_anom = s.get("video_anomaly_unknown_spans", [])
+    _check(isinstance(anomalies, list) and isinstance(unknown, list) and isinstance(unknown_anom, list), f"{name} spans")
+    for start, stop in anomalies + unknown + unknown_anom:
         _check(_finite(start) and _finite(stop) and 0 <= start < stop <= duration and start in pts
                and (stop in pts or math.isclose(stop, duration, abs_tol=1e-9)), f"{name} span")
     for start, stop in unknown:
@@ -168,8 +174,9 @@ def _source(s, pts, role, vocab, human):
     _check(not human or qa == "reviewed", f"{name} qa_status")
     if qa == "reviewed":
         _check(s["review_version"] == 2 and s["anomaly_reviewed"] is True
+               and (s.get("requires_anomaly_span") is not True or bool(anomalies))
                and s["source_video_anomaly_unknown"] is False and s["source_video_anomaly_unlocalized"] is False
-               and s["video_anomaly_unknown_spans"] == [] and (not s["is_composite"] or s["delamination_reviewed"] is True), name)
+               and unknown_anom == [] and (not s["is_composite"] or s["delamination_reviewed"] is True), name)
 
 
 def _pairs(rows, members, contract):
@@ -401,14 +408,32 @@ def _migrate_split(src, dst, name, rule, common, workers):
             row = times[m["id"]]
             row["pts_sha256"] = m["pts_sha256"] = compute_pts_sha256(row["timestamp_sec"])
             stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+    labels_necking = {}
+    labels_csv = src / "labels.csv"
+    if labels_csv.is_file():
+        with labels_csv.open(encoding="utf-8-sig", newline="") as lf:
+            for lrow in csv.DictReader(lf):
+                lid = lrow.get("id")
+                if lid:
+                    labels_necking[lid] = (lrow.get("现象_颈缩") or "").strip()
     for s in sources:
-        if s["necking_status"] == "has_necking" and s.get("necking_site") is None:
-            _check(_text(s.get("authoritative_site")), f"{s['source_id']} necking_site")
-            s["necking_site"] = s["authoritative_site"]
-        if s["necking_status"] == "pending" and s.get("t_necking_start") is None:
-            s["necking_status"] = "no_visible_necking"
         if s["source_state"] == "未断裂":
             s["authoritative_mode"] = s["authoritative_site"] = None
+        if s["necking_status"] == "has_necking" and s.get("necking_site") is None:
+            if s["source_state"] == "发生断裂":
+                _check(_text(s.get("authoritative_site")), f"{s['source_id']} necking_site")
+                s["necking_site"] = s["authoritative_site"]
+            else:
+                s["necking_site"] = "无法判断"
+        if s["necking_status"] == "pending":
+            _check(s.get("t_necking_start") is None, f"{s['source_id']} pending necking with onset")
+            ev = labels_necking.get(s["source_id"])
+            if ev == "否":
+                s["necking_status"] = "no_visible_necking"
+            elif ev == "无法判断":
+                s["necking_status"] = "unjudgeable"
+            else:
+                _check(False, f"{s['source_id']} missing labels.csv 现象_颈缩 evidence for pending necking_status")
         s.update(fold_assignment={"virtual": rule["fold_role"]}, qa_status="machine_ready")
         _check(isinstance(s["audit_flags"], list), f"{s['source_id']} audit_flags")
         s["audit_flags"] = [f for f in s["audit_flags"] if f not in (
