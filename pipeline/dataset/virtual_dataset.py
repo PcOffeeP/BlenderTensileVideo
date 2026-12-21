@@ -176,7 +176,8 @@ def _source(s, pts, role, vocab, human):
         _check(s["review_version"] == 2 and s["anomaly_reviewed"] is True
                and (s.get("requires_anomaly_span") is not True or bool(anomalies))
                and s["source_video_anomaly_unknown"] is False and s["source_video_anomaly_unlocalized"] is False
-               and unknown_anom == [] and (not s["is_composite"] or s["delamination_reviewed"] is True), name)
+               and "video_anomaly_unknown_spans" in s and unknown_anom == []
+               and (not s["is_composite"] or s["delamination_reviewed"] is True), name)
 
 
 def _pairs(rows, members, contract):
@@ -409,12 +410,15 @@ def _migrate_split(src, dst, name, rule, common, workers):
             row["pts_sha256"] = m["pts_sha256"] = compute_pts_sha256(row["timestamp_sec"])
             stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
     labels_necking = {}
-    labels_csv = src / "labels.csv"
-    if labels_csv.is_file():
-        with labels_csv.open(encoding="utf-8-sig", newline="") as lf:
-            for lrow in csv.DictReader(lf):
-                lid = lrow.get("id")
-                if lid:
+    if any(s["necking_status"] == "pending" for s in sources):
+        labels_csv = src / "labels.csv"
+        if labels_csv.is_file():
+            with labels_csv.open(encoding="utf-8-sig", newline="") as lf:
+                for lrow in csv.DictReader(lf):
+                    lid = (lrow.get("id") or "").strip()
+                    if not lid:
+                        continue
+                    _check(lid not in labels_necking, f"{lid} duplicate id in labels.csv")
                     labels_necking[lid] = (lrow.get("现象_颈缩") or "").strip()
     for s in sources:
         if s["source_state"] == "未断裂":

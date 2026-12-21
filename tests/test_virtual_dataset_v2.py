@@ -619,3 +619,53 @@ def test_pr12_review_regressions_pending_evidence_unfractured_necking_and_bounda
             else:
                 with pytest.raises(ValueError, match="boundary_reviewed"):
                     vd.validate_dataset(d)
+
+
+def test_pr12_round2_regressions_duplicate_labels_gbk_and_missing_unknown_spans(legacy, data, tmp_path):
+    # 1. Duplicate/conflicting ID rows in labels.csv must be rejected in BOTH row orders
+    for order_name, rows in (("yes_then_no", "curve,是\ncurve,否\n"), ("no_then_yes", "curve,否\ncurve,是\n")):
+        src_dup = shutil.copytree(legacy, tmp_path / f"dup_{order_name}")
+        (src_dup / "curves/labels.csv").write_text("id,现象_颈缩\n" + rows, encoding="utf-8")
+        with pytest.raises(ValueError, match="duplicate id in labels.csv"):
+            migrate(src_dup, tmp_path / f"out_dup_{order_name}")
+
+    # 2. Non-UTF8 (GBK) labels.csv passes & preserves exact bytes when no pending sources exist,
+    #    but fails cleanly when a pending source requires parsing labels.csv
+    gbk_bytes = "id,现象_颈缩\ncurve,是\n".encode("gbk")
+    src_gbk_ok = shutil.copytree(legacy, tmp_path / "gbk_no_pending")
+    ctl_p = src_gbk_ok / "curves/timeline_v2.json"
+    ctl = read(ctl_p)
+    ctl["sources"][0].update(necking_status="has_necking", t_necking_start=0.0, necking_site="标距内")
+    write(ctl_p, ctl)
+    (src_gbk_ok / "curves/labels.csv").write_bytes(gbk_bytes)
+    out_gbk_ok = tmp_path / "out_gbk_no_pending"
+    migrate(src_gbk_ok, out_gbk_ok)
+    assert (out_gbk_ok / "curves/labels.csv").read_bytes() == gbk_bytes
+
+    src_gbk_bad = shutil.copytree(legacy, tmp_path / "gbk_with_pending")
+    (src_gbk_bad / "curves/labels.csv").write_bytes(gbk_bytes)
+    with pytest.raises(UnicodeDecodeError):
+        migrate(src_gbk_bad, tmp_path / "out_gbk_with_pending")
+
+    # 3. Nit: reviewed record missing video_anomaly_unknown_spans key must be rejected
+    d_miss = shutil.copytree(data, tmp_path / "miss_unknown_spans")
+    vtl_p = d_miss / "validation/timeline_v2.json"
+    vtl = read(vtl_p)
+    for s in vtl["sources"]:
+        s.update(
+            qa_status="reviewed", review_version=2, anomaly_reviewed=True, delamination_reviewed=True,
+            source_video_anomaly_unknown=False, source_video_anomaly_unlocalized=False,
+            video_anomaly_unknown_spans=[], boundary_reviewed=True,
+        )
+    vtl["sources"][0].pop("video_anomaly_unknown_spans")
+    write(vtl_p, vtl)
+    vm_p = d_miss / "validation/manifest.json"
+    vm = read(vm_p)
+    vm["acceptance"] = dict(
+        status="human_accepted", method="full_human_review", sampled_n=2, error_count=0,
+        reviewed_at="2026-12-21T15:00:00Z", notes="ok",
+    )
+    write(vm_p, vm)
+    refresh(d_miss, "validation")
+    with pytest.raises(ValueError):
+        vd.validate_dataset(d_miss)
