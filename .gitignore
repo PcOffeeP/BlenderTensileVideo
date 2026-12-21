@@ -21,3 +21,6 @@ _work/
 
 # Reproducible per-frame curves travel with the media package
 datasets/*/curves/*.csv
+
+# Local virtual dataset packages
+virtual-media/
