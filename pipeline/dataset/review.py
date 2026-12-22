@@ -40,6 +40,38 @@ TIMES = ("fracture_range_lower_sec", "fracture_range_upper_sec", "t_necking_star
          "unclamped_start_sec", "delamination_start_sec")
 FIELDS = (*CHOICES, *BOOLS, *FRAMES, *TIMES, "video_anomaly_spans", "state_unjudgeable_spans")
 MEDIA = {"video": "videos", "curve": "curves", "plot": "plots", "sync": "sync"}
+FIELD_LABELS = {
+    "material_type": "材料类型", "source_state": "断裂状态", "authoritative_mode": "断裂模式",
+    "authoritative_site": "断裂位置", "fracture_frame_pre": "断裂前帧", "fracture_frame_post": "断裂后帧",
+    "fracture_range_lower_sec": "断裂范围下界", "fracture_range_upper_sec": "断裂范围上界",
+    "necking_status": "颈缩", "necking_site": "颈缩位置", "t_necking_start": "颈缩起点",
+    "has_unclamped": "未夹紧", "unclamped_start_sec": "未夹紧起点", "has_delamination": "界面分离",
+    "delamination_start_sec": "界面分离起点", "has_explosive_fracture": "爆炸性断裂",
+    "video_anomaly_spans": "视频异常区间", "state_unjudgeable_spans": "异常不可判区间",
+    "现象_断后脱夹": "断后脱夹",
+}
+
+
+def _fmt_value(key, val):
+    if key == "necking_status":
+        return {"has_necking": "有颈缩", "no_visible_necking": "无可见颈缩", "unjudgeable": "无法判断"}.get(val, str(val))
+    if key in BOOLS:
+        return {True: "是", False: "否", None: "无法判断"}[val]
+    if val is None:
+        return "无"
+    if key in ("video_anomaly_spans", "state_unjudgeable_spans"):
+        return "无" if not val else ",".join(f"[{a},{b})" for a, b in val)
+    if key in TIMES:
+        return f"{val}s"
+    return str(val)
+
+
+def format_review_note(label_diffs, user_note=""):
+    parts = [f"{FIELD_LABELS[k]}（{_fmt_value(k, old)}→{_fmt_value(k, new)}）"
+             for k, old, new in label_diffs if k in FIELD_LABELS]
+    base = ("人工审查修改：" + "；".join(parts)) if parts else "人工审查通过"
+    extra = user_note.strip()
+    return f"{base}。{extra}" if extra else base
 
 
 class ConflictError(ValueError):
@@ -117,9 +149,10 @@ def pair_matches_criterion(pair, passed):
 def apply_label_edits(source_entry, csv_row, member, pts, edits):
     if not isinstance(edits, dict) or edits.keys() - {*FIELDS, "note"}:
         raise ValueError("修改内容必须为对象，且只能包含允许编辑的标签")
-    note = edits.get("note", csv_row.get("标注备注", ""))
-    if not isinstance(note, str):
+    user_note = edits.get("note", "")
+    if not isinstance(user_note, str):
         raise ValueError("标注备注必须为文本")
+    user_note = user_note.strip()
     s = {**source_entry, **{k: v for k, v in edits.items() if k != "note"}}
     for key, vocab in CHOICES.items():
         if s[key] is None and key in ("authoritative_mode", "authoritative_site", "necking_site"):
@@ -205,7 +238,7 @@ def apply_label_edits(source_entry, csv_row, member, pts, edits):
     row.update(id=member["id"], video_path=member["video"], 清晰度=f"{member['width']}×{member['height']}",
                视频时长=duration, 视频帧率=member["fps"], 视频总帧数=member["frames"])
     row.update(csv_row)
-    row.update(材料类型=s["material_type"], 断裂状态=state, 标注状态="已标注", 标注备注=note,
+    row.update(材料类型=s["material_type"], 断裂状态=state, 标注状态="已标注",
                断裂时间范围_下界=low, 断裂时间范围_上界=high, 现象_颈缩=neck[s["necking_status"]],
                异常_未夹紧=tri[s["has_unclamped"]], 异常_视频异常=tri[bool(spans)],
                异常_爆炸性断裂=tri[s["has_explosive_fracture"]], 现象_界面分离=tri[s["has_delamination"]])
@@ -219,8 +252,9 @@ def apply_label_edits(source_entry, csv_row, member, pts, edits):
             if source_entry.get(k) != s.get(k)]
     if "现象_断后脱夹" in csv_row and row.get("现象_断后脱夹", "") != csv_row.get("现象_断后脱夹", ""):
         diff.append(("现象_断后脱夹", csv_row.get("现象_断后脱夹", ""), row["现象_断后脱夹"]))
-    if note != csv_row.get("标注备注", ""):
-        diff.append(("note", csv_row.get("标注备注", ""), note))
+    row["标注备注"] = format_review_note(diff, user_note)
+    if user_note:
+        diff.append(("note", "", user_note))
     return s, row, diff
 
 
@@ -329,12 +363,27 @@ class Review:
             for side in ("positive", "control"):
                 self.pairs[pair[side]].append(pair)
         self.records, self.passed, self.warning = {}, {}, ""
+        self._legacy_notes = {}
         old = vd._read(self.path) if self.path.exists() else {}
         for sid, rec in old.items():
             if sid in self.members and rec["fingerprint"] == self.fingerprint(sid):
-                self.records[sid] = rec
+                updated = rec
+                is_legacy = rec.get("note_mode") != "auto"
                 if rec["decision"] == "pass":
-                    self.passed[sid] = self.apply(sid, rec["edits"])
+                    edits = rec.get("edits", {})
+                    if isinstance(edits, dict):
+                        if is_legacy:
+                            self._legacy_notes[sid] = edits["note"] if "note" in edits else self.csv[sid].get("标注备注", "")
+                        clean_note = edits.get("note", "").strip()
+                        clean_edits = {k: v for k, v in edits.items() if k != "note"}
+                        if clean_note:
+                            clean_edits["note"] = clean_note
+                        if is_legacy or rec.get("note", "") != clean_note or edits != clean_edits:
+                            updated = dict(rec, note=clean_note, edits=clean_edits, note_mode="auto")
+                    self.passed[sid] = self.apply(sid, updated["edits"])
+                elif rec["decision"] == "pending" and (is_legacy or rec.get("note", "") != ""):
+                    updated = dict(rec, note="", note_mode="auto")
+                self.records[sid] = updated
         stale = old.keys() - self.records.keys()
         if stale:
             self.warning = f"源条目已变化或移除，已撤销 {len(stale)} 条旧决定，请重新核查。"
@@ -355,10 +404,11 @@ class Review:
     def item(self, sid):
         src, csv_row = self.sources[sid], self.csv[sid]
         timeline, row, diff = self.passed.get(sid, (src, csv_row, []))
-        rec = self.records.get(sid, dict(decision="pending", drop_reason="", note=csv_row.get("标注备注", ""), revision=0))
+        rec = self.records.get(sid, dict(decision="pending", drop_reason="", note="", revision=0))
         return dict(source_id=sid, member=self.members[sid], source_timeline=src, timeline=timeline,
                     source_csv=csv_row, csv=row, pts=self.times[sid]["timestamp_sec"], pairs=self.pairs[sid],
-                    edited=bool(diff), revision=rec.get("revision", 0), **{k: v for k, v in rec.items() if k != "revision"})
+                    edited=bool(diff), final_note=row.get("标注备注", "") if sid in self.passed else "",
+                    revision=rec.get("revision", 0), **{k: v for k, v in rec.items() if k != "revision"})
 
     def counts(self):
         c = Counter(rec["decision"] for rec in self.records.values())
@@ -404,14 +454,24 @@ class Review:
                     if path.is_file() and rel not in keep:
                         change(target(self.dest, rel))
 
+    def legacy_csv_bytes(self):
+        if not self._legacy_notes:
+            return None
+        legacy_rows = []
+        for i in self.queue:
+            if i in self.passed:
+                lrow = dict(self.passed[i][1])
+                if i in self._legacy_notes:
+                    lrow["标注备注"] = self._legacy_notes[i]
+                legacy_rows.append([lrow[k] for k in self.header])
+        return csv_bytes(self.header, legacy_rows)
+
     def live_files(self, passed):
         rows = [passed[i] for i in self.queue if i in passed]
         return {"labels.csv": csv_bytes(self.header, ([row[k] for k in self.header] for _, row, _ in rows)),
                 TIMELINE: encode(dict(self.timeline, qa_status="reviewed", sources=[s for s, _, _ in rows]))}
 
-    def save(self, change, records, passed):
-        for name, data in self.live_files(passed).items():
-            change(target(self.dest, name), data)
+    def save_ledger(self, change, records, passed):
         rejected, edits = [], []
         for i in self.queue:
             if i not in records:
@@ -427,6 +487,11 @@ class Review:
         change(target(self.state_dir, self.split + "_label_edits.csv"), csv_bytes(
             "id field old_value new_value updated_at".split(), edits))
         change(target(self.state_dir, self.path.name), encode(records))
+
+    def save(self, change, records, passed):
+        for name, data in self.live_files(passed).items():
+            change(target(self.dest, name), data)
+        self.save_ledger(change, records, passed)
 
     def decide(self, source_id, decision, edits=None, drop_reason="", note=None, expected_revision=None):
         sid = source_id
@@ -449,23 +514,31 @@ class Review:
                 raise ValueError("修改内容必须为对象")
             if note is not None:
                 changes = dict(changes, note=note)
-            s, row, _ = self.apply(sid, changes)
-            note = row["标注备注"]
+            raw_note = changes.get("note", "")
+            if not isinstance(raw_note, str):
+                raise ValueError("标注备注必须为文本")
+            user_note = raw_note.strip()
+            s, _, _ = self.apply(sid, changes)
             changes = {k: s.get(k) for k in FIELDS if s.get(k) != self.sources[sid].get(k)}
-            if note != self.csv[sid].get("标注备注", ""):
-                changes["note"] = note
+            if user_note:
+                changes["note"] = user_note
+            note = user_note
             # 浏览器会把 0.0 发成 0。落盘和续审使用同一份标准化差异，保证字节一致。
             passed[sid] = self.apply(sid, changes)
         elif decision == "pending":
-            note = self.csv[sid].get("标注备注", "")
-        record = dict(decision=decision, edits=changes, note=note or "", updated_at=now(), revision=current_rev + 1,
-                      drop_reason=drop_reason if decision == "drop" else "", fingerprint=self.fingerprint(sid))
+            note = ""
+        else:
+            note = (note or "").strip()
+        record = dict(decision=decision, edits=changes, note=note or "", note_mode="auto", updated_at=now(),
+                      revision=current_rev + 1, drop_reason=drop_reason if decision == "drop" else "",
+                      fingerprint=self.fingerprint(sid))
         records = {**self.records, sid: record}
         with transaction() as change:
             self.sync_media(change, passed, sid=sid)
             self.save(change, records, passed)
             statuses = self.statuses()
         self.records, self.passed = records, passed
+        self._legacy_notes.clear()
         return dict(item=self.item(sid), counts=self.counts(), splits=statuses)
 
 
@@ -512,10 +585,13 @@ def finalize_package(r, notes=""):
     if r.groups is not None and not kept:
         raise ValueError(f"配对残缺或判据冲突，至少需要一组有效正负配对（冲突 {conflicting}，未全通过 {dropped}）")
     files = r.live_files(r.passed)
+    legacy_csv = r.legacy_csv_bytes()
     for name, data in files.items():
         path = target(r.dest, name)
-        if path.exists() and path.read_bytes() != data:
-            raise ValueError(f"{name} 与审核记录不符，请核对输出文件和台账")
+        if path.exists():
+            actual = path.read_bytes()
+            if actual != data and not (name == "labels.csv" and legacy_csv is not None and actual == legacy_csv):
+                raise ValueError(f"{name} 与审核记录不符，请核对输出文件和台账")
     files["timestamps.jsonl.gz"] = gzip.compress(b"".join(encode(r.times[i]) for i in ids), mtime=0)
     if r.groups is not None:
         files["pairs.json"] = encode(kept)
@@ -544,6 +620,8 @@ def finalize_package(r, notes=""):
         r.sync_media(change, r.passed, clean=True)
         for name, data in files.items():
             change(target(r.dest, name), data)
+        if r._legacy_notes:
+            r.save_ledger(change, r.records, r.passed)
         hashes = {name: vd._sha(r.dest / name) for name in files}
         doc = dict(r.doc, dataset_version=version, sources=len(ids), members=members, acceptance=acceptance, files=hashes)
         manifest = target(r.dest, "manifest.json")
@@ -552,6 +630,7 @@ def finalize_package(r, notes=""):
                                       acceptance_status=acceptance["status"], manifest_sha256=vd._sha(manifest))
         change(top_path, encode(top))
         validation = vd.validate_dataset(r.output_dir)
+    r._legacy_notes.clear()
     return dict(acceptance=acceptance, validation=validation, kept_pairs=len(kept),
                 dropped_pairs=all_dropped, conflicting_pairs=conflicting)
 
@@ -744,7 +823,7 @@ def make_server(review, port=8768, host="127.0.0.1", access_key=None):
                     return self.reply({"error": "页面会话已过期或服务已重启，请刷新页面后再操作"}, 409)
                 with lock:
                     if path == "/api/decision":
-                        if "expected_revision" not in body:
+                        if "expected_revision" not in body or body["expected_revision"] is None:
                             raise ConflictError("缺少条目版本号，请刷新页面后再操作")
                         result = review.decide(**body)
                     else:
