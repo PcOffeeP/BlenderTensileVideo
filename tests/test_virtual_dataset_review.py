@@ -138,7 +138,7 @@ def test_live_files_retract_resume_and_curves(source):
     row, = rows(r.dest / "labels.csv")
     assert list(row) == rv.COLUMNS[::-1] and len(row) == 28
     assert [row[k] for k in ("现象_开裂", "现象_伸长", "现象_断后脱夹", "清晰度", "标注备注")] == [
-        "是", "否", "无法判断", "保留原值", "原备注"]
+        "是", "否", "无法判断", "保留原值", "人工审查通过"]
     assert row["断裂帧_前"] == row["断裂时间点"] == row["断裂模式"] == "无"
     r.decide("curve", "drop", drop_reason="画面失真", note="重做")
     assert all(not (r.dest / f).exists() for f in media)
@@ -176,8 +176,12 @@ def test_edits_and_normalization(source):
     row, = rows(r.dest / "labels.csv")
     assert list(row) == rv.COLUMNS
     assert [row[k] for k in ("断裂帧_前", "断裂帧_后", "断裂时间点", "断裂模式", "断裂位置", "异常_未夹紧",
-                              "现象_界面分离", "异常_爆炸性断裂", "现象_颈缩", "异常_视频异常", "标注状态", "标注备注")] == [
-        "0", "1", "0.25", "脆性断裂", "夹持根部", "是", "是", "无法判断", "是", "是", "已标注", "核对，完成"]
+                              "现象_界面分离", "异常_爆炸性断裂", "现象_颈缩", "异常_视频异常", "标注状态")] == [
+        "0", "1", "0.25", "脆性断裂", "夹持根部", "是", "是", "无法判断", "是", "是", "已标注"]
+    assert row["标注备注"].startswith("人工审查修改：")
+    assert all(part in row["标注备注"] for part in (
+        "断裂模式（韧性断裂→脆性断裂）", "断裂位置（标距内→夹持根部）", "断裂前帧（1→0）", "断裂后帧（2→1）", "。核对，完成",
+    ))
     diffs = {d["field"]: (d["old_value"], d["new_value"]) for d in rows(r.state_dir / "train_label_edits.csv")}
     assert diffs["note"] == ("", "核对，完成") and diffs["fracture_frame_pre"] == ("1", "0")
     r.decide("aug", "pass", dict(source_state="未断裂", material_type="金属", necking_status="unjudgeable",
@@ -606,11 +610,12 @@ def test_stale_client_revision_conflict_preserves_saved_edits(source):
         assert res_a["item"]["timeline"]["fracture_frame_post"] == 1
 
         before = snapshot(source.parent)
-        # Client B submits with stale revision 0 (or omits expected_revision) -> 409, nothing overwritten.
+        # Client B submits with stale revision 0, omits expected_revision, or passes null -> 409, nothing overwritten.
         for bad_payload in [
             dict(session_token=token, source_id="aug", expected_revision=rev0, decision="pass",
                  edits=dict(fracture_frame_pre=1, fracture_frame_post=2), note="手机旧页备注"),
             dict(session_token=token, source_id="aug", decision="pass", note="缺少版本"),
+            dict(session_token=token, source_id="aug", expected_revision=None, decision="pending"),
         ]:
             with pytest.raises(HTTPError) as err:
                 request("/api/decision", bad_payload)
@@ -619,7 +624,35 @@ def test_stale_client_revision_conflict_preserves_saved_edits(source):
         assert snapshot(source.parent) == before
         assert read(r.dest / rv.TIMELINE)["sources"][0]["fracture_frame_post"] == 1
         assert rows(r.dest / "labels.csv")[0]["断裂帧_后"] == "1"
-        assert rows(r.dest / "labels.csv")[0]["标注备注"] == "电脑端改帧"
+        assert rows(r.dest / "labels.csv")[0]["标注备注"].endswith("。电脑端改帧")
+
+
+def test_auto_note_replaces_machine_note_and_never_duplicates(source):
+    r = session(source, "validation")
+    # 1. Pass without edits -> clears source auto note, writes "人工审查通过", edited remains False.
+    r.decide("vval_a", "pass")
+    assert r.item("vval_a")["edited"] is False
+    assert r.item("vval_a")["note"] == ""
+    assert r.item("vval_a")["final_note"] == "人工审查通过"
+    assert rows(r.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
+
+    # 2. Edit fracture mode -> auto generates Chinese summary, re-saving never duplicates prefix.
+    r.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"})
+    expected = "人工审查修改：断裂模式（韧性断裂→脆性断裂）"
+    assert r.item("vval_a")["edited"] is True
+    assert r.item("vval_a")["note"] == ""
+    assert r.item("vval_a")["final_note"] == expected
+    assert rows(r.dest / "labels.csv")[0]["标注备注"] == expected
+    r.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"}, note="")
+    assert rows(r.dest / "labels.csv")[0]["标注备注"] == expected
+
+    # 3. Add optional user note -> appended after auto summary; reverting edits restores clean pass note.
+    r.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"}, note="夹具微晃")
+    assert rows(r.dest / "labels.csv")[0]["标注备注"] == expected + "。夹具微晃"
+    r.decide("vval_a", "pass", {}, note="")
+    assert r.item("vval_a")["edited"] is False
+    assert rows(r.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
+
 
 
 

@@ -13,7 +13,7 @@ b,#status{background:#e5f3f1;color:#006b60;padding:4px 10px;border-radius:6px}#c
 video{height:min(54vh,670px);aspect-ratio:3/4;min-width:0;object-fit:contain}video.wide{width:100%}
 h2{margin:0;font-size:19px}h3{font-size:15px;color:#597085;margin:16px 0 8px}.bar{margin:10px 0}
 #flags,#warning,#error{background:#fff3dc;color:#934000;padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}#error.ok{background:#e5f3f1;color:#006b60}
-:empty:is(#flags,#warning,#error,#pairs,#events,#tools){display:none}#note,#notes,img{width:100%}
+:empty:is(#flags,#warning,#error,#pairs,#events,#tools,#srcNote,#genNote){display:none}#note,#notes,img{width:100%}
 #actions button{flex:1;font-size:17px;padding:11px}.primary,#pass{background:#086c63;color:white}#drop{background:#b84927;color:white}
 dialog{width:min(92vw,550px);color:inherit}dialog::backdrop{background:#10293d66}#clock{font-variant-numeric:tabular-nums}
 @media(max-width:850px){main{grid-template-columns:1fr}video{height:45vh}}
@@ -27,6 +27,8 @@ textarea{border:1px solid #cfdae4;border-radius:8px;font:inherit;padding:8px;res
 #reason{flex:1;width:120px}button:disabled{opacity:.45;cursor:default}#plot{width:min(94vw,1000px)}
 #pairs strong{color:#ad3818}#sealed{font-size:13px;color:#597085}
 #brief{display:none;background:#f3f6f9;border-radius:8px;padding:8px 10px;font-size:14px;line-height:1.6}
+#srcNote{font-size:13px;color:#597085;background:#f3f6f9;padding:6px 8px;border-radius:6px;margin:6px 0}
+#genNote{font-size:13px;color:#006b60;background:#e5f3f1;padding:6px 8px;border-radius:6px;margin:6px 0}
 details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:4px 0}
 @media(min-width:851px){section{position:sticky;top:10px;align-self:start}}
 @media(max-width:850px){
@@ -50,7 +52,8 @@ details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;alig
 <div id="brief"></div><div id="flags"></div>
 <details id="editor" open><summary><span>核对与当场改标签（点击展开/收起）</span><button type="button" id="restore">恢复原标签</button></summary>
 <div id="fields"></div>
-<h3>标注备注</h3><textarea rows="2" id="note" aria-label="标注备注"></textarea>
+<h3>人工补充备注（可选）</h3><div id="srcNote"></div><div id="genNote"></div>
+<textarea rows="2" id="note" placeholder="留空将自动清空源机器备注，并按审查/修改结果生成新备注" aria-label="人工补充备注"></textarea>
 <div class="bar" id="tags"><input id="reason" placeholder="丢弃原因" aria-label="丢弃原因"></div>
 </details>
 <div id="actions" class="bar"><button id="pass">保存并通过 A</button><button id="drop">丢弃此视频 D</button><button id="reset">重置 R</button></div>
@@ -176,13 +179,15 @@ function populate(original){
   const s=original?row.source_timeline:row.timeline
   draft=structuredClone(s)
   $('flags').textContent=s.audit_flags.join(' · ')
-  $('note').value=original?(row.source_csv.标注备注||''):row.note
+  $('srcNote').textContent=row.source_csv.标注备注?'源自动备注（仅供参考，不写入新表）：'+row.source_csv.标注备注:''
+  $('genNote').textContent=!original&&row.final_note?'已写入新表备注：'+row.final_note:''
+  $('note').value=original?'':(row.note||'')
   render()
 }
 function show(x){
   if(busy)return
   dirty=false;editSeq++;row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
-  for(const id of ['events','tools','pairs','fields','flags','brief','clock','pos','decision'])$(id).replaceChildren()
+  for(const id of ['events','tools','pairs','fields','flags','brief','srcNote','genNote','clock','pos','decision'])$(id).replaceChildren()
   $('id').textContent=x?x.source_id:'当前筛选没有条目'
   $('note').value='';$('reason').value=x?.drop_reason||''
   for(const b of document.querySelectorAll('aside button,aside input,aside textarea,#play,#prev,#next'))b.disabled=!x
