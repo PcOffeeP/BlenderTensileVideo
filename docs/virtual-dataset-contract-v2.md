@@ -31,11 +31,15 @@ python3 -m pipeline.dataset.virtual_dataset validate "virtual-media/新版预览
 ## 逐条审片与阶段性封包
 
 迁移得到的源包为 `preview`，时间轴为 `machine_ready`。使用 Python 3.11+ 在仓库根目录启动本地审核页。
-服务仅监听 `127.0.0.1`，默认端口为 8768。可用 `--port` 改端口，或加 `--no-browser` 后自行打开终端中的地址。
+服务默认仅监听 `127.0.0.1`（端口 8768）。手机端或跨设备审核时可加 `--lan`（监听 `0.0.0.0`）或
+`--host <局域网或 Tailscale IP>`；非回环监听会自动启用一次性访问口令（`?key=...` + `HttpOnly` Cookie）并打印手机可用链接，
+Mac 长时间挂后台可加 `caffeinate -i` 防休眠断联。可用 `--port` 改端口，或加 `--no-browser` 后自行打开终端中的地址。
 
 ```bash
 src="virtual-media/roi34-20261221-r2-v2"
 python3 -m pipeline.dataset.review "$src" --split train
+# 手机端通过局域网或 Tailscale 访问（终端会输出带 ?key= 的完整链接）
+caffeinate -i python3 -m pipeline.dataset.review "$src" --split train --lan --no-browser
 ```
 
 按源清单顺序加载所选分区的全部视频。重启时回到首条待看视频，源条目指纹有变化时撤销对应旧决定并提示。

@@ -520,6 +520,75 @@ def test_severe_unjudgeable_spans_add_from_empty_and_validate(source):
     assert vd.validate_dataset(r.output_dir) == res["validation"]
 
 
+def test_lan_access_key_cookie_auth_and_urls(source):
+    r = session(source, "train")
+    with rv.make_server(r, 0, host="127.0.0.1") as local_srv:
+        assert local_srv.access_key is None
+        assert rv.access_urls("127.0.0.1", local_srv.server_port, local_srv.access_key) == [
+            f"http://127.0.0.1:{local_srv.server_port}/"
+        ]
+
+    with rv.make_server(r, 0, host="0.0.0.0") as lan_srv:
+        key = lan_srv.access_key
+        assert isinstance(key, str) and len(key) >= 16
+        urls = rv.access_urls("0.0.0.0", lan_srv.server_port, key)
+        assert urls[0] == f"http://127.0.0.1:{lan_srv.server_port}/?key={key}"
+        assert all(f"/?key={key}" in u for u in urls)
+
+        thread = threading.Thread(target=lan_srv.serve_forever, args=(.02,))
+        thread.start()
+        base = f"http://127.0.0.1:{lan_srv.server_port}"
+        try:
+            # Unauthenticated GET / POST / media must all return 401.
+            for path, payload in [("/", None), ("/api/state", None), ("/media/video/aug", None),
+                                  ("/?key=wrong", None), ("/api/decision", {"source_id": "aug", "decision": "pass"})]:
+                req = Request(base + path,
+                              data=None if payload is None else json.dumps(payload).encode(),
+                              headers={"Content-Type": "application/json"} if payload else {})
+                with pytest.raises(HTTPError) as err:
+                    urlopen(req, timeout=5)
+                assert err.value.code == 401
+
+            # Malformed or invalid Cookie headers must return 401, not 500.
+            for bad_cookie in ("=broken", "review_key=wrong", "a b=c; review_key=wrong"):
+                with pytest.raises(HTTPError) as err:
+                    urlopen(Request(base + "/api/state", headers={"Cookie": bad_cookie}), timeout=5)
+                assert err.value.code == 401
+
+            # Valid GET /?key=<key> issues 302 redirect to / with HttpOnly SameSite=Lax cookie.
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", lan_srv.server_port, timeout=5)
+            try:
+                conn.request("GET", f"/?key={key}")
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 302 and resp.getheader("Location") == "/"
+                cookie_hdr = resp.getheader("Set-Cookie") or ""
+                assert f"review_key={key}" in cookie_hdr and "HttpOnly" in cookie_hdr and "SameSite=Lax" in cookie_hdr
+            finally:
+                conn.close()
+
+            # Requests with the issued cookie succeed across HTML, API, media Range and POST.
+            cookie = f"review_key={key}"
+            with urlopen(Request(base + "/", headers={"Cookie": cookie}), timeout=5) as res:
+                assert "核对与当场改标签" in res.read().decode()
+            with urlopen(Request(base + "/api/state", headers={"Cookie": cookie}), timeout=5) as res:
+                st = json.loads(res.read())
+            with urlopen(Request(base + "/media/video/aug", headers={"Cookie": cookie, "Range": "bytes=0-1"}), timeout=5) as res:
+                assert res.status == 206 and len(res.read()) == 2
+            post_req = Request(
+                base + "/api/decision",
+                data=json.dumps({"session_token": st["session_token"], "source_id": "aug", "decision": "pass"}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": cookie},
+            )
+            with urlopen(post_req, timeout=5) as res:
+                assert json.loads(res.read())["counts"]["pass"] == 1
+        finally:
+            lan_srv.shutdown()
+            thread.join()
+
+
+
 def test_auxiliary_subset_and_real_edit_of_onset(source):
     r = session(source, "validation")
     for i in r.queue:

@@ -22,27 +22,37 @@ dialog{width:min(92vw,550px);color:inherit}dialog::backdrop{background:#10293d66
 #fields select{min-width:0;flex:1;color:#182e42}#fields button,#fields select{padding:4px 7px;font-size:14px}
 .line{width:100%;font-size:14px;background:#f3f6f9;padding:4px;border-radius:6px}.line output{margin-right:auto;font-variant-numeric:tabular-nums}
 #fields h3{width:100%;margin:6px 0 0}#fields label:has(:disabled){opacity:.55}
-#actions{position:sticky;bottom:0;background:white;padding:8px 0;margin-bottom:0}
+#actions{position:sticky;bottom:0;background:white;padding:8px 0 max(8px,env(safe-area-inset-bottom));margin-bottom:0;z-index:5}
 textarea{border:1px solid #cfdae4;border-radius:8px;font:inherit;padding:8px;resize:vertical}
 #reason{flex:1;width:120px}button:disabled{opacity:.45;cursor:default}#plot{width:min(94vw,1000px)}
 #pairs strong{color:#ad3818}#sealed{font-size:13px;color:#597085}
+#brief{display:none;background:#f3f6f9;border-radius:8px;padding:8px 10px;font-size:14px;line-height:1.6}
+details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:4px 0}
 @media(min-width:851px){section{position:sticky;top:10px;align-self:start}}
+@media(max-width:850px){
+  header{padding:10px 3vw;gap:6px}main{margin:8px auto;padding:0 2vw 12px;gap:10px}
+  section,aside{padding:12px;border-radius:12px}video{height:min(46vh,520px)}
+  #brief{display:block}#actions button{min-height:46px;font-size:16px}
+  #nav button,#rates button,#events button{min-height:38px}
+}
 </style>
 <header><strong id="name">逐条审核</strong><b id="status"></b><span id="counts"></span>
 <select disabled id="filter" aria-label="筛选"><option value="all">全部</option><option value="pending">待看</option><option value="pass">已通过</option><option value="drop">已丢弃</option><option value="edited">已改标签</option><option value="flags">含待核查标记</option></select>
-<button disabled class="primary" id="open">封包校验</button></header>
+<button disabled id="refresh" title="同步多端最新进度">↻ 同步</button><button disabled class="primary" id="open">封包校验</button></header>
 <div id="warning" role="status"></div>
 <main><section>
 <div class="bar"><h2 id="id"></h2><b id="decision"></b><span id="pos"></span></div>
-<div id="stage"><video id="v" controls muted loop playsinline></video><video id="peer" hidden muted playsinline></video></div>
+<div id="stage"><video id="v" controls muted loop playsinline preload="metadata"></video><video id="peer" hidden muted playsinline preload="metadata"></video></div>
 <div class="bar" id="rates"><label><input type="checkbox" id="loop" checked>循环</label><span id="clock"></span></div>
-<div class="bar"><button id="prev">← 上一条</button><button id="play">播放 / 暂停 Space</button><button id="next">下一条 →</button></div>
+<div class="bar" id="nav"><button id="prev">← 上一条</button><button id="play">播放 / 暂停</button><button id="next">下一条 →</button></div>
 <div class="bar" id="events"></div><div class="bar" id="tools"></div><div id="pairs"></div>
 </section><aside>
-<div class="bar"><h2>核对与当场改标签</h2><button id="restore">恢复原标签</button></div>
-<div id="flags"></div><div id="fields"></div>
+<div id="brief"></div><div id="flags"></div>
+<details id="editor" open><summary><span>核对与当场改标签（点击展开/收起）</span><button type="button" id="restore">恢复原标签</button></summary>
+<div id="fields"></div>
 <h3>标注备注</h3><textarea rows="2" id="note" aria-label="标注备注"></textarea>
 <div class="bar" id="tags"><input id="reason" placeholder="丢弃原因" aria-label="丢弃原因"></div>
+</details>
 <div id="actions" class="bar"><button id="pass">保存并通过 A</button><button id="drop">丢弃此视频 D</button><button id="reset">重置 R</button></div>
 </aside></main>
 <dialog id="modal"><h2>封包校验</h2><p id="summary"></p><p id="sealed"></p>
@@ -87,6 +97,13 @@ function load(kind,time=0){
 function render(){
   const s=draft, box=$('fields'), vocab=data.vocab
   box.replaceChildren();$('events').replaceChildren()
+  const neckTxt={has_necking:'有颈缩',no_visible_necking:'无颈缩',unjudgeable:'颈缩无法判断'}
+  const auxList=[s.has_unclamped===true?'未夹紧':s.has_unclamped==null?'未夹紧待判':'',
+    s.has_explosive_fracture===true?'爆炸性断裂':s.has_explosive_fracture==null?'爆炸待判':'',
+    s.has_delamination===true?'界面分离':s.has_delamination==null?'界面分离待判':'',
+    s.video_anomaly_spans?.length?'视频异常':''].filter(Boolean)
+  $('brief').textContent=[s.material_type,s.source_state,s.authoritative_mode,s.authoritative_site,
+    neckTxt[s.necking_status],auxList.length?auxList.join('/'):'无异常'].filter(Boolean).join(' · ')
   const heading=text=>add('fields','h3',text)
   function select(label,key,options,disabled=false,change=value=>s[key]=value){
     const line=add('fields','label',label), input=document.createElement('select')
@@ -95,14 +112,14 @@ function render(){
       const [value,text]=Array.isArray(val)?val:[val,val]
       input.add(new Option(text,JSON.stringify(value),false,value===s[key]))
     }
-    input.onchange=()=>{change(JSON.parse(input.value));render()}
+    input.onchange=()=>{dirty=true;change(JSON.parse(input.value));render()}
   }
   function moment(label,obj,key,frame=false,end=false){
     const val=obj[key], t=frame?row.pts[val]:val
     const line=add('fields','div',label);line.className='line'
     const out=document.createElement('output');line.append(out)
     out.textContent=t==null?'—':(frame?'#'+val+' · ':'')+t+' s'
-    function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=()=>{fn();render()};line.append(b)}
+    function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=()=>{dirty=true;fn();render()};line.append(b)}
     button('取当前帧',()=>{v.pause();obj[key]=frame?frameIndex:row.pts[frameIndex]})
     if(end)button('片尾',()=>obj[key]=s.duration_sec)
     button('清空',()=>obj[key]=null)
@@ -135,16 +152,17 @@ function render(){
   if(s.has_delamination)moment('界面分离起点',s,'delamination_start_sec')
   spans.forEach((pair,i)=>{
     moment('异常 '+(i+1)+' 起',pair,0);moment('异常 '+(i+1)+' 止（不含）',pair,1,false,true)
-    add('fields','button','移除区间 '+(i+1),()=>{spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
+    add('fields','button','移除区间 '+(i+1),()=>{dirty=true;spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
   })
   if(spans.length){
-    add('fields','button','＋ 添加区间',()=>{spans.push([null,null]);render()})
+    add('fields','button','＋ 添加区间',()=>{dirty=true;spans.push([null,null]);render()})
     heading('异常期状态不可判区间（留空表示仍可判断）')
     severe.forEach((pair,i)=>{
       moment('不可判 '+(i+1)+' 起',pair,0);moment('不可判 '+(i+1)+' 止（不含）',pair,1,false,true)
-      add('fields','button','移除不可判 '+(i+1),()=>{severe.splice(i,1);render()})
+      add('fields','button','移除不可判 '+(i+1),()=>{dirty=true;severe.splice(i,1);render()})
     })
     add('fields','button','＋ 标为不可判区间',()=>{
+      dirty=true
       const base=spans[0]&&spans[0][0]!=null&&spans[0][1]!=null?[spans[0][0],spans[0][1]]:[null,null]
       severe.push(base);render()
     })
@@ -162,8 +180,8 @@ function populate(original){
 }
 function show(x){
   if(busy)return
-  row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
-  for(const id of ['events','tools','pairs','fields','flags','clock','pos','decision'])$(id).replaceChildren()
+  dirty=false;row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
+  for(const id of ['events','tools','pairs','fields','flags','brief','clock','pos','decision'])$(id).replaceChildren()
   $('id').textContent=x?x.source_id:'当前筛选没有条目'
   $('note').value='';$('reason').value=x?.drop_reason||''
   for(const b of document.querySelectorAll('aside button,aside input,aside textarea,#play,#prev,#next'))b.disabled=!x
@@ -200,7 +218,7 @@ async function decide(decision){
   }catch(e){alert(e.message)}finally{busy=$('filter').disabled=false}
 }
 for(const label of ['画面穿模/失真','试样不合理','严重渲染错误','其他'])add('tags','button',label,()=>{$('reason').value=label})
-$('restore').onclick=()=>populate(true)
+$('restore').onclick=e=>{e.preventDefault();dirty=true;populate(true)}
 for(const n of [.5,1,2,4])add('rates','button',n+'x',e=>{
   rate=v.playbackRate=n;for(const b of $('rates').querySelectorAll('button'))b.classList.toggle('on',b===e.target)
 }).classList.toggle('on',n===rate)
@@ -229,9 +247,19 @@ $('confirm').onclick=async()=>{
     $('error').textContent='封包校验通过，包内共 '+result.validation.sources+' 条。保留配对 '+result.kept_pairs+' 组，移除 '+(result.dropped_pairs.join('、')||'无')+conflict
   }catch(e){$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
 }
-api('state').then(d=>{
-  for(const id of ['filter','open'])$(id).disabled=false
-  data=d;$('name').textContent=[d.dataset_root,d.output_dir].map(p=>p.split('/').pop()).join(' → ');$('warning').textContent=d.warning
-  stats();show(rows.find(x=>x.decision==='pending')||rows[0])
-}).catch(e=>$('warning').textContent=e.message)
+let dirty=false
+function syncState(keepId){
+  return api('state').then(d=>{
+    for(const id of ['filter','refresh','open'])$(id).disabled=false
+    data=d;$('name').textContent=[d.dataset_root,d.output_dir].map(p=>p.split('/').pop()).join(' → ');$('warning').textContent=d.warning
+    stats()
+    const target=(keepId&&rows.find(x=>x.source_id===keepId))||rows.find(x=>x.decision==='pending')||rows[0]
+    dirty=false;show(target)
+  }).catch(e=>$('warning').textContent=e.message)
+}
+$('fields').onchange=()=>(dirty=true);$('note').oninput=()=>(dirty=true)
+$('refresh').onclick=()=>syncState(row?.source_id)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!dirty&&data)syncState(row?.source_id)})
+if(window.matchMedia('(max-width:850px)').matches)$('editor').open=false
+syncState()
 </script></html>

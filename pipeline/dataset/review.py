@@ -4,21 +4,25 @@ import csv
 import gzip
 import hashlib
 import io
+import ipaddress
 import json
 import math
 import os
 import re
 import secrets
+import socket
+import subprocess
 import sys
 import threading
 import webbrowser
 from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import virtual_dataset as vd
 
@@ -559,9 +563,63 @@ def byte_ranges(header, size):
     return ranges
 
 
-def make_server(review, port=8768):
+def is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def local_ipv4s():
+    found = []
+    def add(ip):
+        try:
+            addr = ipaddress.IPv4Address(ip)
+        except ValueError:
+            return
+        if not addr.is_loopback and not addr.is_link_local and ip not in found:
+            found.append(ip)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            add(s.getsockname()[0])
+    except OSError:
+        pass
+    for cmd in (["tailscale", "ip", "-4"], ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "ip", "-4"]):
+        try:
+            out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=2)
+            for line in out.splitlines():
+                add(line.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        out = subprocess.check_output(["ifconfig"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for match in re.findall(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", out):
+            add(match)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return found
+
+
+def access_urls(host, port, access_key):
+    suffix = f"/?key={access_key}" if access_key else "/"
+    if is_loopback(host):
+        return [f"http://{host}:{port}{suffix}"]
+    if host != "0.0.0.0":
+        return [f"http://{host}:{port}{suffix}"]
+    urls = [f"http://127.0.0.1:{port}{suffix}"]
+    for ip in local_ipv4s():
+        urls.append(f"http://{ip}:{port}{suffix}")
+    return urls
+
+
+def make_server(review, port=8768, host="127.0.0.1", access_key=None):
     lock = threading.Lock()
     session_token = secrets.token_hex(16)
+    if access_key is None and not is_loopback(host):
+        access_key = secrets.token_urlsafe(18)
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, obj, status=200):
@@ -575,8 +633,36 @@ def make_server(review, port=8768):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def authorized(self):
+            if not access_key:
+                return True
+            raw = self.headers.get("Cookie", "")
+            if raw:
+                jar = SimpleCookie()
+                try:
+                    jar.load(raw)
+                except CookieError:
+                    return False
+                morsel = jar.get("review_key")
+                if morsel and morsel.value.isascii() and secrets.compare_digest(morsel.value, access_key):
+                    return True
+            return False
+
         def do_GET(self):
-            path = urlsplit(self.path).path
+            parts = urlsplit(self.path)
+            path = parts.path
+            if access_key and not self.authorized():
+                keys = parse_qs(parts.query).get("key", [])
+                if (self.command == "GET" and path == "/" and keys and keys[0].isascii()
+                        and secrets.compare_digest(keys[0], access_key)):
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.send_header("Set-Cookie", f"review_key={access_key}; Path=/; HttpOnly; SameSite=Lax")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                return self.reply({"error": "需要有效访问口令，请使用终端中带 ?key= 的完整链接打开"}, 401)
             if path == "/":
                 return self.reply(Path(__file__).with_name("review_ui.html").read_bytes())
             if path == "/api/state":
@@ -631,6 +717,8 @@ def make_server(review, port=8768):
                 self.wfile.write(tail)
 
         def do_POST(self):
+            if access_key and not self.authorized():
+                return self.reply({"error": "需要有效访问口令，请使用终端中带 ?key= 的完整链接打开"}, 401)
             path = urlsplit(self.path).path
             if path not in ("/api/decision", "/api/finalize"):
                 return self.send_error(404)
@@ -651,7 +739,9 @@ def make_server(review, port=8768):
                 return self.reply({"error": f"操作失败，{exc}"}, 400)
             self.reply(result)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.access_key = access_key
+    return server
 
 
 def main():
@@ -660,6 +750,9 @@ def main():
     p.add_argument("--split", required=True, choices=vd.load_contract()["splits"])
     p.add_argument("--output-dir", type=Path)
     p.add_argument("--state-dir", type=Path)
+    bind = p.add_mutually_exclusive_group()
+    bind.add_argument("--host", default="127.0.0.1")
+    bind.add_argument("--lan", action="store_true", help="监听 0.0.0.0 并自动生成访问口令，供手机/局域网或 Tailscale 访问")
     p.add_argument("--port", type=int, default=8768)
     p.add_argument("--no-browser", action="store_true")
     actions = p.add_mutually_exclusive_group()
@@ -676,11 +769,15 @@ def main():
                 split=r.split, output_dir=str(r.output_dir), counts=r.counts(), splits=r.statuses())
             print(json.dumps(result, ensure_ascii=False))
             return
-        with make_server(r, args.port) as server:
-            url = f"http://127.0.0.1:{server.server_port}/"
-            print(url, flush=True)
+        host = "0.0.0.0" if args.lan else args.host
+        with make_server(r, args.port, host=host) as server:
+            urls = access_urls(host, server.server_port, server.access_key)
+            for u in urls:
+                print(u, flush=True)
+            if server.access_key:
+                print("提示：已启用一次性访问口令；Mac 防休眠断联可在命令前加 caffeinate -i", file=sys.stderr, flush=True)
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(urls[0])
             server.serve_forever()
     except KeyboardInterrupt:
         pass
