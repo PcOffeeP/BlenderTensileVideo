@@ -72,6 +72,10 @@ def test_http_resume_range_and_finalize(data):
                 m["bytes"] = 256
                 m["sha256"] = sha(video)
         write(manifest_path, doc)
+        top_path = data / "dataset_manifest.json"
+        top = read(top_path)
+        top["non_train_guard"]["by_split"]["validation"] = vd._guard(doc["members"])
+        write(top_path, top)
         refresh(data, "validation")
     raw = video.read_bytes()
     before = snapshot(data)
