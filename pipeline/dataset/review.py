@@ -5,6 +5,7 @@ import json
 import os
 import random
 import re
+import secrets
 import sys
 import threading
 import webbrowser
@@ -195,7 +196,7 @@ def finalize_acceptance(r: Review, target_status, notes=""):
         replace(r.manifest, doc)
         info.update(acceptance_status=target_status, manifest_sha256=vd._sha(r.manifest))
         replace(r.top, top)
-        result = validate(r.root)
+        result = vd.validate_dataset(r.root)
         meta = dict(r.meta, manifest_sha256=info["manifest_sha256"])
         sources = vd._index(timeline["sources"], "source_id")
         records = {i: dict(rec, fingerprint=r.fingerprint(i, sources))
@@ -228,6 +229,7 @@ def byte_ranges(header, size):
 
 def make_server(review, port=8768):
     lock = threading.Lock()
+    session_token = secrets.token_hex(16)
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, obj, status=200):
@@ -248,7 +250,7 @@ def make_server(review, port=8768):
             if path == "/api/state":
                 with lock:
                     state = review.state()
-                return self.reply(state)
+                return self.reply(dict(state, session_token=session_token))
             match = re.fullmatch("/media/(video|sync|plot)/([^/]+)", path)
             if match:
                 kind, sid = match.groups()
@@ -305,6 +307,11 @@ def make_server(review, port=8768):
                     raise ValueError("请发送 JSON")
                 length = int(self.headers.get("Content-Length", 0))
                 body = vd._loads(self.rfile.read(max(0, length)))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须为 JSON 对象")
+                token = body.pop("session_token", None)
+                if not isinstance(token, str) or not secrets.compare_digest(token, session_token):
+                    return self.reply({"error": "页面会话已过期或服务已重启，请刷新页面后再操作"}, 409)
                 with lock:
                     result = (review.decide(**body) if path == "/api/decision"
                               else finalize_acceptance(review, **body))

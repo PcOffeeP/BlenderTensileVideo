@@ -114,7 +114,7 @@ async function decide(decision){
   busy=$('filter').disabled=true
   const i=rows.indexOf(row), tags=[...document.querySelectorAll('#tags .on')].map(b=>b.textContent)
   try{
-    Object.assign(row,await api('decision',{source_id:row.source_id,decision,tags:decision==='issue'?tags:[],note:decision==='pending'?'':$('note').value}))
+    Object.assign(row,await api('decision',{session_token:data.session_token,source_id:row.source_id,decision,tags:decision==='issue'?tags:[],note:decision==='pending'?'':$('note').value}))
     stats();busy=false
     show(rows.includes(row)?(decision==='pending'?row:rows[(i+1)%rows.length]):rows[i]||rows[0])
   }catch(e){alert(e.message)}finally{busy=$('filter').disabled=false}
@@ -147,7 +147,7 @@ $('cancel').onclick=()=>$('modal').close()
 $('confirm').onclick=async()=>{
   busy=true;$('confirm').disabled=true
   try{
-    const result=await api('finalize',{target_status:$('target').value,notes:$('notes').value})
+    const result=await api('finalize',{session_token:data.session_token,target_status:$('target').value,notes:$('notes').value})
     data.acceptance=result.acceptance;stats();$('error').classList.add('ok');$('error').textContent='签收成功，校验通过。'+result.acceptance.status
   }catch(e){$('error').classList.remove('ok');$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
 }

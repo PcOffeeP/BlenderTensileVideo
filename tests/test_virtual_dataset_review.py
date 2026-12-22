@@ -65,6 +65,14 @@ def test_http_resume_range_and_finalize(data):
     video = data / "validation/videos/vval_a.mp4"
     if video.stat().st_size < 100:  # fixture fallback without ffmpeg
         video.write_bytes(b"x" * 256)
+        manifest_path = data / "validation/manifest.json"
+        doc = read(manifest_path)
+        for m in doc["members"]:
+            if m["id"] == "vval_a":
+                m["bytes"] = 256
+                m["sha256"] = sha(video)
+        write(manifest_path, doc)
+        refresh(data, "validation")
     raw = video.read_bytes()
     before = snapshot(data)
     url = "/media/video/vval_a"
@@ -72,6 +80,8 @@ def test_http_resume_range_and_finalize(data):
     with serve(r) as request:
         assert "同期标签" in request("/")[1].decode()
         state = request("/api/state")[1]
+        token = state["session_token"]
+        assert isinstance(token, str) and len(token) == 32
         assert state["counts"]["pending"] == 2
         assert state["queue"][0]["pairs"][0]["control"] == "vval_b"
         assert state["queue"][0]["pts"] == [0, .25, .5]
@@ -91,22 +101,29 @@ def test_http_resume_range_and_finalize(data):
             with pytest.raises(HTTPError) as err:
                 request(path)
             assert err.value.code == 404
-        for item in [dict(source_id="xxx", decision="pass"), dict(source_id="vval_a", decision="maybe"),
-                     dict(source_id="vval_a", decision="issue", tags="bad")]:
+        for item in [dict(session_token=token, source_id="xxx", decision="pass"),
+                     dict(session_token=token, source_id="vval_a", decision="maybe"),
+                     dict(session_token=token, source_id="vval_a", decision="issue", tags="bad")]:
             with pytest.raises(HTTPError) as err:
                 request("/api/decision", item)
             assert err.value.code == 400
-        request("/api/decision", dict(source_id="vval_a", decision="issue", tags=["标签不符"], note="核对"))
+        with pytest.raises(HTTPError) as err:
+            request("/api/decision", dict(source_id="vval_a", decision="pass"))
+        assert err.value.code == 409
+        request("/api/decision", dict(session_token=token, source_id="vval_a", decision="issue", tags=["标签不符"], note="核对"))
         assert snapshot(data) == before
     with serve(session(data, "validation")) as request:
-        row = request("/api/state")[1]["queue"][0]
+        state2 = request("/api/state")[1]
+        token2 = state2["session_token"]
+        assert token2 != token
+        row = state2["queue"][0]
         assert (row["decision"], row["note"], row["tags"]) == ("issue", "核对", ["标签不符"])
         with pytest.raises(HTTPError) as err:
-            request("/api/finalize", dict(target_status=rv.HUMAN))
+            request("/api/finalize", dict(session_token=token2, target_status=rv.HUMAN))
         assert err.value.code == 400 and "vval_a" in json.load(err.value)["error"]
         for sid in r.queue:
-            request("/api/decision", dict(source_id=sid, decision="pass"))
-        result = request("/api/finalize", dict(target_status=rv.HUMAN, notes="全审"))[1]
+            request("/api/decision", dict(session_token=token2, source_id=sid, decision="pass"))
+        result = request("/api/finalize", dict(session_token=token2, target_status=rv.HUMAN, notes="全审"))[1]
         assert result["acceptance"]["notes"] == "全审" and result["validation"]["sources"] == 6
         assert request("/api/state")[1]["queue"][0]["timeline"]["qa_status"] == "reviewed"
     assert session(data, "validation").state()["counts"]["pass"] == 2
@@ -203,9 +220,10 @@ def test_dirty_missing_and_rollback(data, monkeypatch):
     before = {p: p.read_bytes() for p in (r.top, r.manifest, r.base / rv.TIMELINE, r.path)}
 
     def fail_after_write(root, **kwargs):
-        assert kwargs == dict(check_video_hashes=False, check_curves=False)
         if read(r.top)["splits"]["train"]["acceptance_status"] == rv.HUMAN:
+            assert kwargs == {}
             raise ValueError("模拟校验失败")
+        assert kwargs == dict(check_video_hashes=False, check_curves=False)
         return original(root, **kwargs)
 
     monkeypatch.setattr(vd, "validate_dataset", fail_after_write)
@@ -305,3 +323,80 @@ def test_state_atomic_reset_and_default_path(data, tmp_path, monkeypatch):
     write(r.path, state)
     with pytest.raises(ValueError, match="不匹配"):
         rv.Review(data, "train")
+
+
+@pytest.mark.parametrize("target", [rv.SAMPLED, rv.HUMAN])
+@pytest.mark.parametrize("tamper", ["video_bytes", "curve_missing", "curve_value"])
+def test_finalize_rejects_tampered_media_or_curve_and_rolls_back(data, target, tamper):
+    r = session(data, "curves", full=(target == rv.HUMAN))
+    r.decide("curve", "pass")
+    video = data / "curves/videos/curve.mp4"
+    curve = data / "curves/curves/curve.csv"
+    if tamper == "video_bytes":
+        raw = video.read_bytes()
+        video.write_bytes(bytes([raw[0] ^ 0xFF]) + raw[1:])
+    elif tamper == "curve_missing":
+        curve.unlink()
+    else:
+        old_text = curve.read_text(encoding="utf-8")
+        lines = old_text.splitlines()
+        cells = lines[-1].split(",")
+        cells[-1] = "999.0"
+        lines[-1] = ",".join(cells)
+        new_text = "\n".join(lines) + "\n"
+        assert new_text != old_text
+        curve.write_text(new_text, encoding="utf-8")
+    before = {p: p.read_bytes() for p in (r.top, r.manifest, r.base / rv.TIMELINE, r.path)}
+    with pytest.raises(ValueError):
+        rv.finalize_acceptance(r, target)
+    assert all(p.read_bytes() == old for p, old in before.items())
+    assert r.state()["acceptance"] == vd.PREVIEW
+
+
+def test_stale_session_rejected_after_restart(data):
+    r1 = session(data, "train", full=True)
+    with rv.make_server(r1, 0) as s1:
+        port = s1.server_port
+        t1 = threading.Thread(target=s1.serve_forever, args=(.02,))
+        t1.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as res:
+                old_token = json.loads(res.read())["session_token"]
+        finally:
+            s1.shutdown()
+            t1.join()
+
+    # Mutate timeline label and refresh manifests, then restart on the exact same port.
+    tl_path = data / "train" / rv.TIMELINE
+    tl = read(tl_path)
+    tl["sources"][0].update(has_unclamped=True, unclamped_start_sec=0)
+    write(tl_path, tl)
+    refresh(data, "train")
+    before = {p: p.read_bytes() for p in (data / "dataset_manifest.json", data / "train/manifest.json", tl_path)}
+
+    r2 = session(data, "train", full=True)
+    with rv.make_server(r2, port) as s2:
+        t2 = threading.Thread(target=s2.serve_forever, args=(.02,))
+        t2.start()
+        try:
+            for endpoint, payload in [
+                ("/api/decision", dict(session_token=old_token, source_id="aug", decision="pass")),
+                ("/api/decision", dict(source_id="aug", decision="pass")),
+                ("/api/finalize", dict(session_token=old_token, target_status=rv.HUMAN)),
+                ("/api/finalize", dict(target_status=rv.HUMAN)),
+            ]:
+                req = Request(
+                    f"http://127.0.0.1:{port}{endpoint}",
+                    data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with pytest.raises(HTTPError) as err:
+                    urlopen(req, timeout=5)
+                assert err.value.code == 409
+        finally:
+            s2.shutdown()
+            t2.join()
+
+    assert not r2.path.exists()
+    assert all(p.read_bytes() == old for p, old in before.items())
+    assert r2.state()["counts"]["pending"] == 1
