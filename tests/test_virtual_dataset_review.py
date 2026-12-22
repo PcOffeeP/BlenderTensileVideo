@@ -278,7 +278,7 @@ def test_http_range_and_token(source):
             assert err.value.code == 404
         addr = res.url.split("/media")[0]
         port = int(addr.rsplit(":", 1)[1])
-        body = dict(source_id="vval_a", decision="pass")
+        body = dict(source_id="vval_a", expected_revision=0, decision="pass")
         bad_edits = [dict(material_type="塑料"), dict(source_state=1), dict(necking_status="pending"),
                      dict(authoritative_mode=None), dict(authoritative_site="未知"), dict(necking_site=None),
                      dict(fracture_frame_pre=True), dict(fracture_frame_post=3), dict(fracture_frame_post=1),
@@ -578,7 +578,7 @@ def test_lan_access_key_cookie_auth_and_urls(source):
                 assert res.status == 206 and len(res.read()) == 2
             post_req = Request(
                 base + "/api/decision",
-                data=json.dumps({"session_token": st["session_token"], "source_id": "aug", "decision": "pass"}).encode(),
+                data=json.dumps({"session_token": st["session_token"], "source_id": "aug", "expected_revision": 0, "decision": "pass"}).encode(),
                 headers={"Content-Type": "application/json", "Cookie": cookie},
             )
             with urlopen(post_req, timeout=5) as res:
@@ -586,6 +586,41 @@ def test_lan_access_key_cookie_auth_and_urls(source):
         finally:
             lan_srv.shutdown()
             thread.join()
+
+
+def test_stale_client_revision_conflict_preserves_saved_edits(source):
+    r = session(source, "train")
+    with serve(r) as request:
+        st_a = request("/api/state")[1]
+        st_b = request("/api/state")[1]
+        token = st_a["session_token"]
+        rev0 = st_a["queue"][0]["revision"]
+        assert rev0 == st_b["queue"][0]["revision"] == 0
+
+        # Client A updates fracture frame and saves (revision 0 -> 1).
+        res_a = request("/api/decision", dict(
+            session_token=token, source_id="aug", expected_revision=rev0, decision="pass",
+            edits=dict(fracture_frame_pre=0, fracture_frame_post=1), note="电脑端改帧",
+        ))[1]
+        assert res_a["item"]["revision"] == 1
+        assert res_a["item"]["timeline"]["fracture_frame_post"] == 1
+
+        before = snapshot(source.parent)
+        # Client B submits with stale revision 0 (or omits expected_revision) -> 409, nothing overwritten.
+        for bad_payload in [
+            dict(session_token=token, source_id="aug", expected_revision=rev0, decision="pass",
+                 edits=dict(fracture_frame_pre=1, fracture_frame_post=2), note="手机旧页备注"),
+            dict(session_token=token, source_id="aug", decision="pass", note="缺少版本"),
+        ]:
+            with pytest.raises(HTTPError) as err:
+                request("/api/decision", bad_payload)
+            assert err.value.code == 409
+
+        assert snapshot(source.parent) == before
+        assert read(r.dest / rv.TIMELINE)["sources"][0]["fracture_frame_post"] == 1
+        assert rows(r.dest / "labels.csv")[0]["断裂帧_后"] == "1"
+        assert rows(r.dest / "labels.csv")[0]["标注备注"] == "电脑端改帧"
+
 
 
 

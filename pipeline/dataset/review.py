@@ -42,6 +42,10 @@ FIELDS = (*CHOICES, *BOOLS, *FRAMES, *TIMES, "video_anomaly_spans", "state_unjud
 MEDIA = {"video": "videos", "curve": "curves", "plot": "plots", "sync": "sync"}
 
 
+class ConflictError(ValueError):
+    """条目版本与当前服务端状态冲突。"""
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -351,10 +355,10 @@ class Review:
     def item(self, sid):
         src, csv_row = self.sources[sid], self.csv[sid]
         timeline, row, diff = self.passed.get(sid, (src, csv_row, []))
-        rec = self.records.get(sid, dict(decision="pending", drop_reason="", note=csv_row.get("标注备注", "")))
+        rec = self.records.get(sid, dict(decision="pending", drop_reason="", note=csv_row.get("标注备注", ""), revision=0))
         return dict(source_id=sid, member=self.members[sid], source_timeline=src, timeline=timeline,
                     source_csv=csv_row, csv=row, pts=self.times[sid]["timestamp_sec"], pairs=self.pairs[sid],
-                    edited=bool(diff), **rec)
+                    edited=bool(diff), revision=rec.get("revision", 0), **{k: v for k, v in rec.items() if k != "revision"})
 
     def counts(self):
         c = Counter(rec["decision"] for rec in self.records.values())
@@ -424,12 +428,18 @@ class Review:
             "id field old_value new_value updated_at".split(), edits))
         change(target(self.state_dir, self.path.name), encode(records))
 
-    def decide(self, source_id, decision, edits=None, drop_reason="", note=None):
+    def decide(self, source_id, decision, edits=None, drop_reason="", note=None, expected_revision=None):
         sid = source_id
         if sid not in self.members or decision not in ("pass", "drop", "pending"):
             raise ValueError("无效的视频 ID 或审核决定")
         if not isinstance(drop_reason, str) or (note is not None and not isinstance(note, str)):
             raise ValueError("丢弃原因和备注必须为文本")
+        current_rev = self.records.get(sid, {}).get("revision", 0)
+        if expected_revision is not None:
+            if type(expected_revision) is not int or expected_revision < 0:
+                raise ValueError("expected_revision 必须为非负整数")
+            if expected_revision != current_rev:
+                raise ConflictError("该视频已在另一端更新，请先点「↻ 同步」查看最新结果后再提交")
         passed = self.passed.copy()
         passed.pop(sid, None)
         changes = {}
@@ -448,7 +458,7 @@ class Review:
             passed[sid] = self.apply(sid, changes)
         elif decision == "pending":
             note = self.csv[sid].get("标注备注", "")
-        record = dict(decision=decision, edits=changes, note=note or "", updated_at=now(),
+        record = dict(decision=decision, edits=changes, note=note or "", updated_at=now(), revision=current_rev + 1,
                       drop_reason=drop_reason if decision == "drop" else "", fingerprint=self.fingerprint(sid))
         records = {**self.records, sid: record}
         with transaction() as change:
@@ -733,8 +743,14 @@ def make_server(review, port=8768, host="127.0.0.1", access_key=None):
                 if not isinstance(token, str) or not token.isascii() or not secrets.compare_digest(token, session_token):
                     return self.reply({"error": "页面会话已过期或服务已重启，请刷新页面后再操作"}, 409)
                 with lock:
-                    result = (review.decide(**body) if path == "/api/decision"
-                              else finalize_package(review, **body))
+                    if path == "/api/decision":
+                        if "expected_revision" not in body:
+                            raise ConflictError("缺少条目版本号，请刷新页面后再操作")
+                        result = review.decide(**body)
+                    else:
+                        result = finalize_package(review, **body)
+            except ConflictError as exc:
+                return self.reply({"error": str(exc)}, 409)
             except (ValueError, KeyError, TypeError, OSError, EOFError, csv.Error, OverflowError) as exc:
                 return self.reply({"error": f"操作失败，{exc}"}, 400)
             self.reply(result)
@@ -775,7 +791,8 @@ def main():
             for u in urls:
                 print(u, flush=True)
             if server.access_key:
-                print("提示：已启用一次性访问口令；Mac 防休眠断联可在命令前加 caffeinate -i", file=sys.stderr, flush=True)
+                print("提示：访问口令本次启动有效、重启后失效（电脑与手机可重复打开同一链接）；Mac 防休眠断联可在命令前加 caffeinate -i",
+                      file=sys.stderr, flush=True)
             if not args.no_browser:
                 webbrowser.open(urls[0])
             server.serve_forever()

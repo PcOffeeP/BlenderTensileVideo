@@ -32,7 +32,7 @@ python3 -m pipeline.dataset.virtual_dataset validate "virtual-media/新版预览
 
 迁移得到的源包为 `preview`，时间轴为 `machine_ready`。使用 Python 3.11+ 在仓库根目录启动本地审核页。
 服务默认仅监听 `127.0.0.1`（端口 8768）。手机端或跨设备审核时可加 `--lan`（监听 `0.0.0.0`）或
-`--host <局域网或 Tailscale IP>`；非回环监听会自动启用一次性访问口令（`?key=...` + `HttpOnly` Cookie）并打印手机可用链接，
+`--host <局域网或 Tailscale IP>`；非回环监听会自动启用本次启动有效（重启后失效）的访问口令（`?key=...` + `HttpOnly` Cookie，电脑与手机可重复使用同一链接）并打印手机可用链接，
 Mac 长时间挂后台可加 `caffeinate -i` 防休眠断联。可用 `--port` 改端口，或加 `--no-browser` 后自行打开终端中的地址。
 
 ```bash

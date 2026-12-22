@@ -60,7 +60,8 @@ details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;alig
 <dialog id="plot"><button id="closePlot">关闭曲线图</button><img id="chart" alt="同步曲线图"></dialog>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), peer=$('peer'), names={pass:'已通过',drop:'已丢弃',pending:'待看',edited:'已改标签'}
-let data, rows=[], row, draft, busy=false, rate=1, frameIndex=0
+let data, rows=[], row, draft, busy=false, rate=1, frameIndex=0, dirty=false, editSeq=0
+function markDirty(){dirty=true;editSeq++}
 function add(parent,tag,text,click){const e=document.createElement(tag);e.textContent=text;if(click)e.onclick=click;$(parent).append(e);return e}
 async function api(path,body){
   const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
@@ -112,14 +113,14 @@ function render(){
       const [value,text]=Array.isArray(val)?val:[val,val]
       input.add(new Option(text,JSON.stringify(value),false,value===s[key]))
     }
-    input.onchange=()=>{dirty=true;change(JSON.parse(input.value));render()}
+    input.onchange=()=>{markDirty();change(JSON.parse(input.value));render()}
   }
   function moment(label,obj,key,frame=false,end=false){
     const val=obj[key], t=frame?row.pts[val]:val
     const line=add('fields','div',label);line.className='line'
     const out=document.createElement('output');line.append(out)
     out.textContent=t==null?'—':(frame?'#'+val+' · ':'')+t+' s'
-    function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=()=>{dirty=true;fn();render()};line.append(b)}
+    function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=()=>{markDirty();fn();render()};line.append(b)}
     button('取当前帧',()=>{v.pause();obj[key]=frame?frameIndex:row.pts[frameIndex]})
     if(end)button('片尾',()=>obj[key]=s.duration_sec)
     button('清空',()=>obj[key]=null)
@@ -152,17 +153,17 @@ function render(){
   if(s.has_delamination)moment('界面分离起点',s,'delamination_start_sec')
   spans.forEach((pair,i)=>{
     moment('异常 '+(i+1)+' 起',pair,0);moment('异常 '+(i+1)+' 止（不含）',pair,1,false,true)
-    add('fields','button','移除区间 '+(i+1),()=>{dirty=true;spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
+    add('fields','button','移除区间 '+(i+1),()=>{markDirty();spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
   })
   if(spans.length){
-    add('fields','button','＋ 添加区间',()=>{dirty=true;spans.push([null,null]);render()})
+    add('fields','button','＋ 添加区间',()=>{markDirty();spans.push([null,null]);render()})
     heading('异常期状态不可判区间（留空表示仍可判断）')
     severe.forEach((pair,i)=>{
       moment('不可判 '+(i+1)+' 起',pair,0);moment('不可判 '+(i+1)+' 止（不含）',pair,1,false,true)
-      add('fields','button','移除不可判 '+(i+1),()=>{dirty=true;severe.splice(i,1);render()})
+      add('fields','button','移除不可判 '+(i+1),()=>{markDirty();severe.splice(i,1);render()})
     })
     add('fields','button','＋ 标为不可判区间',()=>{
-      dirty=true
+      markDirty()
       const base=spans[0]&&spans[0][0]!=null&&spans[0][1]!=null?[spans[0][0],spans[0][1]]:[null,null]
       severe.push(base);render()
     })
@@ -180,7 +181,7 @@ function populate(original){
 }
 function show(x){
   if(busy)return
-  dirty=false;row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
+  dirty=false;editSeq++;row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
   for(const id of ['events','tools','pairs','fields','flags','brief','clock','pos','decision'])$(id).replaceChildren()
   $('id').textContent=x?x.source_id:'当前筛选没有条目'
   $('note').value='';$('reason').value=x?.drop_reason||''
@@ -206,8 +207,8 @@ function move(d){if(row)show(rows[(rows.indexOf(row)+d+rows.length)%rows.length]
 async function decide(decision){
   if(!row||busy)return
   if(decision==='drop'&&row.pairs.length&&!confirm('丢弃后，该视频的配对将不再收录。确认丢弃？'))return
-  busy=$('filter').disabled=true
-  const i=rows.indexOf(row), body={session_token:data.session_token,source_id:row.source_id,decision,note:$('note').value}
+  busy=$('filter').disabled=true;editSeq++
+  const i=rows.indexOf(row), body={session_token:data.session_token,source_id:row.source_id,expected_revision:row.revision,decision,note:$('note').value}
   if(decision==='pass')body.edits=Object.fromEntries(keys.map(k=>[k,draft[k]??null]))
   if(decision==='drop')body.drop_reason=$('reason').value
   try{
@@ -217,8 +218,8 @@ async function decide(decision){
     show(rows.includes(row)?(decision==='pending'?row:rows[(i+1)%rows.length]):rows[i]||rows[0])
   }catch(e){alert(e.message)}finally{busy=$('filter').disabled=false}
 }
-for(const label of ['画面穿模/失真','试样不合理','严重渲染错误','其他'])add('tags','button',label,()=>{$('reason').value=label})
-$('restore').onclick=e=>{e.preventDefault();dirty=true;populate(true)}
+for(const label of ['画面穿模/失真','试样不合理','严重渲染错误','其他'])add('tags','button',label,()=>{markDirty();$('reason').value=label})
+$('restore').onclick=e=>{e.preventDefault();markDirty();populate(true)}
 for(const n of [.5,1,2,4])add('rates','button',n+'x',e=>{
   rate=v.playbackRate=n;for(const b of $('rates').querySelectorAll('button'))b.classList.toggle('on',b===e.target)
 }).classList.toggle('on',n===rate)
@@ -247,19 +248,20 @@ $('confirm').onclick=async()=>{
     $('error').textContent='封包校验通过，包内共 '+result.validation.sources+' 条。保留配对 '+result.kept_pairs+' 组，移除 '+(result.dropped_pairs.join('、')||'无')+conflict
   }catch(e){$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
 }
-let dirty=false
-function syncState(keepId){
+function syncState(keepId,auto=false){
+  const startSeq=editSeq, startId=row?.source_id
   return api('state').then(d=>{
+    if(auto&&(busy||dirty||editSeq!==startSeq||row?.source_id!==startId))return
     for(const id of ['filter','refresh','open'])$(id).disabled=false
     data=d;$('name').textContent=[d.dataset_root,d.output_dir].map(p=>p.split('/').pop()).join(' → ');$('warning').textContent=d.warning
     stats()
     const target=(keepId&&rows.find(x=>x.source_id===keepId))||rows.find(x=>x.decision==='pending')||rows[0]
     dirty=false;show(target)
-  }).catch(e=>$('warning').textContent=e.message)
+  }).catch(e=>{if(!auto)$('warning').textContent=e.message})
 }
-$('fields').onchange=()=>(dirty=true);$('note').oninput=()=>(dirty=true)
-$('refresh').onclick=()=>syncState(row?.source_id)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!dirty&&data)syncState(row?.source_id)})
+$('fields').onchange=markDirty;$('note').oninput=markDirty;$('reason').oninput=markDirty
+$('refresh').onclick=()=>syncState(row?.source_id,false)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!dirty&&data)syncState(row?.source_id,true)})
 if(window.matchMedia('(max-width:850px)').matches)$('editor').open=false
 syncState()
 </script></html>
