@@ -1,213 +1,495 @@
-"""本地快看与签收 v2 虚拟拉伸数据包。"""
+"""逐条审核 v2 虚拟拉伸视频，在独立目录实时生成已通过的子集。"""
 import argparse
+import csv
+import gzip
 import hashlib
+import io
 import json
+import math
 import os
-import random
 import re
 import secrets
 import sys
 import threading
 import webbrowser
 from collections import Counter, defaultdict
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from . import virtual_dataset as vd
 
-SIZES = {"train": 40, "curves": 16}
-SAMPLED, HUMAN = "sampled_accepted", "human_accepted"
 TIMELINE = "timeline_v2.json"
+TOP = "dataset_manifest.json"
+VOCAB = vd.load_contract()["vocabularies"]
+COLUMNS = ("id video_path 断裂时间点 断裂模式 材料类型 清晰度 断裂位置 断裂帧数 视频时长 视频帧率 视频总帧数 "
+           "has_fracture is_abnormal 标注状态 断裂帧_前 断裂帧_后 标注备注 断裂状态 异常_未夹紧 异常_视频异常 "
+           "异常_爆炸性断裂 现象_伸长 现象_颈缩 现象_开裂 现象_界面分离 断裂时间范围_下界 断裂时间范围_上界 现象_断后脱夹").split()
+CHOICES = dict(material_type="materials", source_state="source_states", authoritative_mode="fracture_modes",
+               authoritative_site="fracture_sites", necking_status="necking_statuses", necking_site="fracture_sites")
+BOOLS = ("has_unclamped", "has_delamination", "has_explosive_fracture")
+FRAMES = ("fracture_frame_pre", "fracture_frame_post")
+TIMES = ("fracture_range_lower_sec", "fracture_range_upper_sec", "t_necking_start",
+         "unclamped_start_sec", "delamination_start_sec")
+FIELDS = (*CHOICES, *BOOLS, *FRAMES, *TIMES, "video_anomaly_spans")
+MEDIA = {"video": "videos", "curve": "curves", "plot": "plots", "sync": "sync"}
 
 
-def bucket(s):
-    aux = (s["necking_status"], bool(s["video_anomaly_spans"]) or s.get("requires_anomaly_span") is True,
-           s["has_unclamped"], s["has_delamination"], s["has_explosive_fracture"])
-    return s["material_type"], s["source_state"], aux, "visibility_during_anomaly_pending" in s["audit_flags"]
-
-
-def build_queue(sources, sample_size=None, seed=42):
-    ids = sorted(sources)
-    if sample_size is None or sample_size >= len(ids):
-        return ids
-    if sample_size <= 0:
-        raise ValueError("抽检数量必须大于零")
-    rng = random.Random(seed)
-    groups = defaultdict(list)
-    rng.shuffle(ids)
-    for sid in ids:
-        groups[bucket(sources[sid])].append(sid)
-    # When slots are scarce, first cover distinct materials, states and positive risks.
-    risks = {(m, state, aux, flag): {m, state, aux[0]} | {i for i, x in enumerate((*aux[1:], flag)) if x}
-             for m, state, aux, flag in groups}
-    queue, covered = [], set()
-    while len(queue) < sample_size:
-        remaining = list(groups)
-        rng.shuffle(remaining)
-        while remaining and len(queue) < sample_size:
-            key = max(remaining, key=lambda k: len(risks[k] - covered))
-            covered.update(risks[key])
-            remaining.remove(key)
-            queue.append(groups[key].pop())
-            if not groups[key]:
-                del groups[key]
-    return queue
+def now():
+    return datetime.now(timezone.utc).isoformat()
 
 
 def encode(obj):
-    return (json.dumps(obj, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode()
+    return (json.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n").encode()
 
 
-def atomic(path, data):
-    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        try:
-            tmp.write(data)
-            tmp.close()
-            os.replace(tmp.name, path)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+def csv_bytes(header, rows):
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(header)
+    writer.writerows(rows)
+    return stream.getvalue().encode("utf-8-sig")
+
+
+def read_csv(path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f, strict=True)
+        header, rows = reader.fieldnames or [], list(reader)
+    if len(set(header)) != len(header) or any(None in r or None in r.values() for r in rows):
+        raise ValueError(f"{path.name} 存在重复列或行列数不匹配")
+    return header, rows
+
+
+def apply_label_edits(source_entry, csv_row, member, pts, edits):
+    if not isinstance(edits, dict) or edits.keys() - {*FIELDS, "note"}:
+        raise ValueError("修改内容必须为对象，且只能包含允许编辑的标签")
+    note = edits.get("note", csv_row.get("标注备注", ""))
+    if not isinstance(note, str):
+        raise ValueError("标注备注必须为文本")
+    s = {**source_entry, **{k: v for k, v in edits.items() if k != "note"}}
+    for key, vocab in CHOICES.items():
+        if s[key] is None and key in ("authoritative_mode", "authoritative_site", "necking_site"):
+            continue
+        if s[key] not in VOCAB[vocab]:
+            raise ValueError(f"{key} 不在允许的词表内")
+    for key in BOOLS:
+        if s[key] is not None and type(s[key]) is not bool:
+            raise ValueError(f"{key} 只能为是、否或无法判断")
+    for key in TIMES:
+        t = s.get(key)
+        if t is not None and (not vd._finite(t) or t not in pts):
+            raise ValueError(f"{key} 必须取自视频帧时间戳")
+    pre, post = (s.get(k) for k in FRAMES)
+    if any(i is not None and (type(i) is not int or not 0 <= i < len(pts)) for i in (pre, post)):
+        raise ValueError("断裂帧必须为视频范围内的整数")
+    low, high = (s.get(k) for k in TIMES[:2])
+    state = s["source_state"]
+    intact = state == "未断裂"
+    if state == "发生断裂":
+        if not s["authoritative_mode"] or not s["authoritative_site"]:
+            raise ValueError("发生断裂时请选择断裂模式和位置")
+        if pre is not None or post is not None:
+            if pre is None or post is None or pre >= post:
+                raise ValueError("断裂前帧必须早于后帧，且需同时填写")
+            s.update(t_frac_pre=pts[pre], t_frac_post=pts[post])
+            low = high = None
+        elif low is None or high is None or low >= high:
+            raise ValueError("请提供断裂前后帧或有效的断裂时间范围")
+        else:
+            s.update(t_frac_pre=None, t_frac_post=None)
+    else:
+        s.update(fracture_frame_pre=None, fracture_frame_post=None, t_frac_pre=None, t_frac_post=None)
+        high = None
+        if intact:
+            if edits.get("has_explosive_fracture") is True:
+                raise ValueError("未断裂不能标为爆炸性断裂")
+            low = None
+            s.update(authoritative_mode=None, authoritative_site=None, has_explosive_fracture=False)
+    s.update(fracture_range_lower_sec=low, fracture_range_upper_sec=high)
+    s["is_composite"] = s["material_type"] == "复材"
+    if not s["is_composite"]:
+        if edits.get("has_delamination", False) is not False:
+            raise ValueError("仅复材可标为界面分离或无法判断")
+        s["has_delamination"] = False
+    if s["necking_status"] == "has_necking":
+        limit = s["t_frac_pre"] if s["t_frac_pre"] is not None else low
+        if not s["necking_site"] or s.get("t_necking_start") is None:
+            raise ValueError("请填写颈缩位置和起点")
+        if not intact and (limit is None or s["t_necking_start"] > limit):
+            raise ValueError("颈缩起点不能晚于断裂前帧或范围下界，请核对边界")
+    else:
+        s.update(necking_site=None, t_necking_start=None)
+    for flag, key, label in zip(BOOLS[:2], TIMES[3:], ("未夹紧", "界面分离")):
+        if s[flag] is True and s.get(key) is None:
+            raise ValueError(f"请填写{label}起点")
+        if not s[flag]:
+            s[key] = None
+    spans, duration = s["video_anomaly_spans"], s["duration_sec"]
+    if not isinstance(spans, list):
+        raise ValueError("视频异常区间必须为列表")
+    for span in spans:
+        if not isinstance(span, list) or len(span) != 2 or not all(map(vd._finite, span)):
+            raise ValueError("视频异常区间须由两个有限数值组成")
+        a, b = span
+        if not (0 <= a < b <= duration and a in pts and (b in pts or math.isclose(b, duration, abs_tol=1e-9))):
+            raise ValueError("视频异常起止须按帧对齐，起点早于终点，终点可取片尾")
+    s["video_anomaly_spans"] = sorted(spans)
+    severe = [[max(a, c), min(b, d)] for a, b in s["state_unjudgeable_spans"]
+              for c, d in sorted(spans) if max(a, c) < min(b, d)]
+    if s["video_anomaly_spans"] == source_entry["video_anomaly_spans"]:
+        severe = source_entry["state_unjudgeable_spans"]
+    if any(s.get(k) is not None and a <= s[k] < b for a, b in severe for k in TIMES[2:]):
+        raise ValueError("事件起点不能落入状态无法判断区间")
+    s.update(state_unjudgeable_spans=severe, qa_status="reviewed", review_version=2,
+             anomaly_reviewed=True, boundary_reviewed=True, delamination_reviewed=s["is_composite"],
+             source_video_anomaly_unknown=False, source_video_anomaly_unlocalized=False,
+             video_anomaly_unknown_spans=[], requires_anomaly_span=bool(spans))
+    s["audit_flags"] = [f for f in s["audit_flags"] if not (
+        (f == "visibility_during_anomaly_pending" and not spans) or
+        (f == "delamination_unknown" and s["has_delamination"] is not None))]
+    tri = {True: "是", False: "否", None: "无法判断"}
+    neck = dict(has_necking="是", no_visible_necking="否", unjudgeable="无法判断")
+    row = dict.fromkeys(COLUMNS, "")
+    row.update(id=member["id"], video_path=member["video"], 清晰度=f"{member['width']}×{member['height']}",
+               视频时长=duration, 视频帧率=member["fps"], 视频总帧数=member["frames"])
+    row.update(csv_row)
+    row.update(材料类型=s["material_type"], 断裂状态=state, 标注状态="已标注", 标注备注=note,
+               断裂时间范围_下界=low, 断裂时间范围_上界=high, 现象_颈缩=neck[s["necking_status"]],
+               异常_未夹紧=tri[s["has_unclamped"]], 异常_视频异常=tri[bool(spans)],
+               异常_爆炸性断裂=tri[s["has_explosive_fracture"]], 现象_界面分离=tri[s["has_delamination"]])
+    for col, key in zip(("断裂模式", "断裂位置", "断裂帧_前", "断裂帧_后", "断裂时间点"),
+                        ("authoritative_mode", "authoritative_site", *FRAMES, "t_frac_post")):
+        row[col] = "无" if intact else s.get(key)
+    diff = [(k, source_entry.get(k), s.get(k)) for k in (*FIELDS, "is_composite", "t_frac_pre", "t_frac_post",
+            "state_unjudgeable_spans") if source_entry.get(k) != s.get(k)]
+    if note != csv_row.get("标注备注", ""):
+        diff.append(("note", csv_row.get("标注备注", ""), note))
+    return s, row, diff
 
 
 def validate(root):
     return vd.validate_dataset(root, check_video_hashes=False, check_curves=False)
 
 
+def target(base, rel):
+    path = vd._path(base, str(rel))
+    if path != base / rel:
+        raise ValueError(f"输出路径不能经过符号链接，{rel}")
+    return path
+
+
+def inside(path, base):
+    # macOS 上目录可能仅大小写不同，resolve() 不一定会统一拼写。
+    return path.is_relative_to(base) or (base.exists() and any(
+        p.exists() and p.samefile(base) for p in (path, *path.parents)))
+
+
+@contextmanager
+def transaction():
+    """每个目标目录就地备份和替换，失败时逆序撤销，包括媒体增删。"""
+    with ExitStack() as temps, ExitStack() as undo:
+        backups = {}
+
+        def change(path, data=None, *, link=None):
+            if not path.parent.exists():
+                missing = []
+                parent = path.parent
+                while not parent.exists():
+                    missing.append(parent)
+                    parent = parent.parent
+                for directory in reversed(missing):
+                    directory.mkdir()
+                    undo.callback(directory.rmdir)
+            if link is not None:
+                if path.exists():
+                    if not os.path.samefile(path, link) and vd._sha(path) != vd._sha(link):
+                        raise ValueError(f"输出媒体与源文件不一致，{path}")
+                    return
+                undo.callback(path.unlink, missing_ok=True)
+                vd._link(link, path)
+                return
+            if path.exists():
+                if path.parent not in backups:
+                    backups[path.parent] = Path(temps.enter_context(TemporaryDirectory(dir=path.parent)))
+                backup = backups[path.parent] / path.name
+                vd._link(path, backup)
+            else:
+                backup = None
+            if data is None:
+                path.unlink()
+            else:
+                with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                    try:
+                        tmp.write(data)
+                        tmp.close()
+                        os.replace(tmp.name, path)
+                    finally:
+                        Path(tmp.name).unlink(missing_ok=True)
+            if backup:
+                undo.callback(os.replace, backup, path)
+            else:
+                undo.callback(path.unlink, missing_ok=True)
+
+        yield change
+        undo.pop_all()
+
+
 class Review:
-    def __init__(self, root, split, *, sample_size=None, seed=42, full=False, state_file=None):
+    def __init__(self, root, split, *, output_dir=None, state_dir=None):
         self.root, self.split = Path(root).resolve(), split
         self.rule = vd.load_contract()["splits"][split]
+        default = self.root.with_name(self.root.name.removesuffix("-v2") + "-reviewed")
+        self.output_dir = Path(output_dir or default).resolve()
+        self.state_dir = Path(state_dir or vd.ROOT / "_work/v2-review" / self.output_dir.name).resolve()
+        if inside(self.root, self.output_dir) or inside(self.output_dir, self.root):
+            raise ValueError("源包、输出包不能相同或互相包含")
+        if any(inside(self.state_dir, p) for p in (self.root, self.output_dir)):
+            raise ValueError("台账必须位于源包和输出包之外")
+        self.dest = target(self.output_dir, split)
+        self.path = target(self.state_dir, split + "_progress.json")
         self.version = validate(self.root)["dataset_version"]
-        self.top = self.root / "dataset_manifest.json"
-        info = vd._read(self.top)["splits"][split]
-        self.base = vd._path(self.root, info["path"])
-        self.manifest = self.base / "manifest.json"
-        self.doc = vd._read(self.manifest)
+        self.top = vd._read(self.root / TOP)
+        self.base = vd._path(self.root, self.top["splits"][split]["path"])
+        self.doc = vd._read(self.base / "manifest.json")
         self.members = vd._index(self.doc["members"], "id")
-        self.sources = vd._index(vd._read(self.base / TIMELINE)["sources"], "source_id")
+        self.queue = list(self.members)
+        self.timeline = vd._read(self.base / TIMELINE)
+        self.sources = vd._index(self.timeline["sources"], "source_id")
         self.times = vd._timestamps(self.base / "timestamps.jsonl.gz")
+        self.header, self.csv = COLUMNS, {i: {} for i in self.queue}
+        labels = vd._path(self.base, "labels.csv")
+        if labels.exists():
+            header, rows = read_csv(labels)
+            self.csv = vd._index(rows, "id")
+            if self.csv.keys() != self.members.keys() or not set(header) <= set(COLUMNS):
+                raise ValueError("labels.csv 的列或视频 ID 与源包不符")
+            if len(header) == len(COLUMNS):
+                self.header = header
         self.pairs = defaultdict(list)
-        if "pairs.json" in self.doc["files"]:
-            for pair in vd._read(self.base / "pairs.json"):
-                for side in ("positive", "control"):
-                    self.pairs[pair[side]].append(pair)
-        if state_file is None:
-            if self.version in (".", "..") or Path(self.version).name != self.version:
-                raise ValueError("版本号不是有效目录名，请指定 --state-file")
-            state_file = vd.ROOT / "_work/v2-review" / self.version / f"{split}.json"
-        self.path = Path(state_file).resolve()
-        if self.path.is_relative_to(self.root):
-            raise ValueError("进度文件必须位于数据包之外")
-        state = vd._read(self.path) if self.path.exists() else None
-        if state is not None and (state["dataset_version"] != self.version or state["split"] != split):
-            raise ValueError("进度文件的 dataset_version 或 split 不匹配，请另选 --state-file")
-        if seed is None:  # Headless commands default to the saved queue.
-            seed = state["seed"] if state else 42
-            if state and not full and sample_size is None:
-                full, sample_size = state["mode"] == "all", state["sample_size"]
-        size = None if full or split not in SIZES else (SIZES[split] if sample_size is None else sample_size)
-        self.queue = build_queue(self.sources, size, seed)
-        self.meta = dict(dataset_version=self.version, split=split, manifest_sha256=info["manifest_sha256"],
-                         mode="all" if size is None else "stratified", seed=seed, sample_size=size)
-        self.records, self.warning = {}, ""
-        if state is not None:
-            changes = [k for k in self.meta if state[k] != self.meta[k]]
-            for sid, record in state["records"].items():
-                if sid in self.members and record["fingerprint"] == self.fingerprint(sid):
-                    self.records[sid] = record
-            if changes:
-                self.warning = f"{', '.join(changes)} 已变化，保留 {len(self.records)} 条匹配记录，内容变化的条目请重审。"
+        pairs = vd._path(self.base, "pairs.json")
+        self.groups = vd._read(pairs) if pairs.exists() else None
+        for pair in self.groups or []:
+            for side in ("positive", "control"):
+                self.pairs[pair[side]].append(pair)
+        self.records, self.passed, self.warning = {}, {}, ""
+        old = vd._read(self.path) if self.path.exists() else {}
+        for sid, rec in old.items():
+            if sid in self.members and rec["fingerprint"] == self.fingerprint(sid):
+                self.records[sid] = rec
+                if rec["decision"] == "pass":
+                    self.passed[sid] = self.apply(sid, rec["edits"])
+        stale = old.keys() - self.records.keys()
+        if stale:
+            self.warning = f"源条目已变化或移除，已撤销 {len(stale)} 条旧决定，请重新核查。"
+            with transaction() as change:
+                self.sync_media(change, self.passed, clean=True)
+                self.save(change, self.records, self.passed)
 
-    def fingerprint(self, sid, sources=None):
-        return hashlib.sha256(encode([self.members[sid], (sources or self.sources)[sid], self.pairs[sid]])).hexdigest()
+    def fingerprint(self, sid):
+        return hashlib.sha256(encode([self.members[sid], self.sources[sid], self.csv[sid],
+                                      self.times[sid], self.pairs[sid]])).hexdigest()
+
+    def apply(self, sid, edits):
+        pts = self.times[sid]["timestamp_sec"]
+        result = apply_label_edits(self.sources[sid], self.csv[sid], self.members[sid], pts, edits)
+        vd._source(result[0], pts, self.rule["fold_role"], VOCAB, True)
+        return result
+
+    def item(self, sid):
+        src, csv_row = self.sources[sid], self.csv[sid]
+        timeline, row, diff = self.passed.get(sid, (src, csv_row, []))
+        rec = self.records.get(sid, dict(decision="pending", drop_reason="", note=csv_row.get("标注备注", "")))
+        return dict(source_id=sid, member=self.members[sid], source_timeline=src, timeline=timeline,
+                    source_csv=csv_row, csv=row, pts=self.times[sid]["timestamp_sec"], pairs=self.pairs[sid],
+                    edited=bool(diff), **rec)
+
+    def counts(self):
+        c = Counter(rec["decision"] for rec in self.records.values())
+        return {"pass": c["pass"], "drop": c["drop"], "pending": len(self.queue)-c["pass"]-c["drop"],
+                "edited": sum(bool(value[2]) for value in self.passed.values())}
+
+    def statuses(self):
+        path = target(self.output_dir, TOP)
+        splits = vd._read(path)["splits"] if path.exists() else {}
+        result = {}
+        for name in self.top["splits"]:
+            base = target(self.output_dir, name)
+            manifest = target(base, "manifest.json")
+            status = "未封包"
+            if manifest.is_file() and vd._sha(manifest) == splits.get(name, {}).get("manifest_sha256"):
+                files = vd._read(manifest)["files"]
+                if all(target(base, f).exists() and vd._sha(base / f) == files[f] for f in (TIMELINE, "labels.csv")):
+                    status = splits[name]["acceptance_status"]
+            result[name] = status
+        return result
 
     def state(self):
-        rows = [dict(source_id=i, member=self.members[i], timeline=self.sources[i], pairs=self.pairs[i],
-                     pts=self.times[i]["timestamp_sec"], **self.records.get(i, {"decision": "pending"}))
-                for i in self.queue]
-        counts = Counter(row["decision"] for row in rows)
-        return dict(**self.meta, warning=self.warning, acceptance=self.doc["acceptance"], total=len(self.members),
-                    queue=rows, counts={k: counts[k] for k in ("pass", "issue", "pending")})
+        return dict(dataset_version=self.version, dataset_root=str(self.root), output_dir=str(self.output_dir),
+                    split=self.split, warning=self.warning, vocab=VOCAB, splits=self.statuses(),
+                    queue=[self.item(i) for i in self.queue], counts=self.counts(), total=len(self.queue))
 
-    def decide(self, source_id, decision, tags=None, note=""):
-        if source_id not in self.queue or decision not in ("pass", "issue", "pending"):
-            raise ValueError("无效的队列 ID 或审核决定")
-        tags = [] if tags is None else tags
-        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags) or not isinstance(note, str):
-            raise ValueError("标签必须为字符串列表，备注必须为文本")
-        record = dict(decision=decision, tags=tags, note=note, fingerprint=self.fingerprint(source_id))
-        records = {**self.records, source_id: record}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic(self.path, encode(dict(**self.meta, records=records)))
-        self.records = records
-        return record
+    def sync_media(self, change, passed, *, sid=None, clean=False):
+        keep = set()
+        for i in passed:
+            for kind in MEDIA:
+                if kind in self.members[i]:
+                    keep.add(self.members[i][kind])
+        for rel in keep if clean else (self.members[sid][k] for k in MEDIA if k in self.members[sid]):
+            dst = target(self.dest, rel)
+            if rel in keep:
+                change(dst, link=vd._path(self.base, rel))
+            elif dst.exists():
+                change(dst)
+        if clean:
+            for directory in MEDIA.values():
+                for path in list(target(self.dest, directory).rglob("*")):
+                    rel = path.relative_to(self.dest).as_posix()
+                    if path.is_file() and rel not in keep:
+                        change(target(self.dest, rel))
+
+    def live_files(self, passed):
+        rows = [passed[i] for i in self.queue if i in passed]
+        return {"labels.csv": csv_bytes(self.header, ([row[k] for k in self.header] for _, row, _ in rows)),
+                TIMELINE: encode(dict(self.timeline, qa_status="reviewed", sources=[s for s, _, _ in rows]))}
+
+    def save(self, change, records, passed):
+        for name, data in self.live_files(passed).items():
+            change(target(self.dest, name), data)
+        rejected, edits = [], []
+        for i in self.queue:
+            if i not in records:
+                continue
+            rec, s = records[i], self.sources[i]
+            if rec["decision"] == "drop":
+                rejected.append([i, self.members[i]["video"], s["material_type"], s["source_state"],
+                                 rec["drop_reason"], rec["note"], rec["updated_at"]])
+            elif i in passed:
+                edits.extend([i, field, old, new, rec["updated_at"]] for field, old, new in passed[i][2])
+        change(target(self.state_dir, self.split + "_rejected.csv"), csv_bytes(
+            "id video_path material_type source_state drop_reason note updated_at".split(), rejected))
+        change(target(self.state_dir, self.split + "_label_edits.csv"), csv_bytes(
+            "id field old_value new_value updated_at".split(), edits))
+        change(target(self.state_dir, self.path.name), encode(records))
+
+    def decide(self, source_id, decision, edits=None, drop_reason="", note=None):
+        sid = source_id
+        if sid not in self.members or decision not in ("pass", "drop", "pending"):
+            raise ValueError("无效的视频 ID 或审核决定")
+        if not isinstance(drop_reason, str) or (note is not None and not isinstance(note, str)):
+            raise ValueError("丢弃原因和备注必须为文本")
+        passed = self.passed.copy()
+        passed.pop(sid, None)
+        changes = {}
+        if decision == "pass":
+            changes = self.records.get(sid, {}).get("edits", {}) if edits is None else edits
+            if not isinstance(changes, dict):
+                raise ValueError("修改内容必须为对象")
+            if note is not None:
+                changes = dict(changes, note=note)
+            s, row, _ = self.apply(sid, changes)
+            note = row["标注备注"]
+            changes = {k: s.get(k) for k in FIELDS if s.get(k) != self.sources[sid].get(k)}
+            if note != self.csv[sid].get("标注备注", ""):
+                changes["note"] = note
+            # 浏览器会把 0.0 发成 0。落盘和续审使用同一份标准化差异，保证字节一致。
+            passed[sid] = self.apply(sid, changes)
+        elif decision == "pending":
+            note = self.csv[sid].get("标注备注", "")
+        record = dict(decision=decision, edits=changes, note=note or "", updated_at=now(),
+                      drop_reason=drop_reason if decision == "drop" else "", fingerprint=self.fingerprint(sid))
+        records = {**self.records, sid: record}
+        with transaction() as change:
+            self.sync_media(change, passed, sid=sid)
+            self.save(change, records, passed)
+            statuses = self.statuses()
+        self.records, self.passed = records, passed
+        return dict(item=self.item(sid), counts=self.counts(), splits=statuses)
 
 
-def finalize_acceptance(r: Review, target_status, notes=""):
-    top = vd._read(r.top)
+def auxiliary_files(base, ids):
+    events = vd._path(base, "events.csv")
+    if events.exists():
+        header, rows = read_csv(events)
+        key = "id" if "id" in header else "source_id"
+        if key not in header:
+            raise ValueError("events.csv 缺少视频 ID")
+        yield "events.csv", csv_bytes(header, (row.values() for row in rows if row[key] in ids))
+    metadata = vd._path(base, "metadata.jsonl")
+    if metadata.exists():
+        lines = []
+        with metadata.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = vd._loads(line)
+                if (row["id"] if "id" in row else row["source_id"]) in ids:
+                    lines.append(line.rstrip("\n") + "\n")
+        yield "metadata.jsonl", "".join(lines).encode()
+
+
+def finalize_package(r, notes=""):
+    top = vd._read(r.root / TOP)
     if top["upstream"]["working_tree_dirty"] is not False:
-        raise ValueError("导出时工作树不干净，请先从干净主线重新导出")
-    info = top["splits"][r.split]
-    if target_status not in r.rule["formal_acceptance_statuses"] or not isinstance(notes, str):
-        raise ValueError("此分区不支持该签收档位或备注无效")
-    if info["acceptance_status"] == HUMAN:
-        raise ValueError("该分区已完成人工签收")
-    if (top["dataset_version"] != r.version or info["manifest_sha256"] != r.meta["manifest_sha256"]
-            or vd._path(r.root, info["path"]) != r.base):
-        raise ValueError("数据包已刷新，请重新启动审核")
+        raise ValueError("源包导出时工作树不干净，无法正式封包")
+    if top != r.top:
+        raise ValueError("源包已刷新，请重启审核工具")
+    if not isinstance(notes, str) or not r.passed:
+        raise ValueError("封包备注必须为文本，且至少要通过一条视频")
     validate(r.root)
-    human = target_status == HUMAN
-    ids = list(r.members) if human else r.queue
-    pending = [i for i in ids if r.records.get(i, {}).get("decision") not in ("pass", "issue")]
-    issues = [i for i in ids if r.records.get(i, {}).get("decision") == "issue"]
-    if not ids or pending or (human and issues):
-        raise ValueError(f"无法签收，未审 {pending}，有问题 {issues}")
-    if not human:
-        notes += f"\nseed={r.meta['seed']} mode={r.meta['mode']} issue={json.dumps(issues, ensure_ascii=False)}"
-    acceptance = dict(status=target_status, method="full_human_review" if human else "stratified_sampling",
-                      sampled_n=len(ids), error_count=len(issues), reviewed_at=datetime.now(timezone.utc).isoformat(),
-                      notes=notes.strip())
-    doc = vd._read(r.manifest)
-    doc["acceptance"] = acceptance
-    timeline = vd._read(r.base / TIMELINE)
-    if human:
-        timeline["qa_status"] = "reviewed"
-        for s in timeline["sources"]:
-            if s.get("requires_anomaly_span") is True and not s["video_anomaly_spans"]:
-                raise ValueError(f"{s['source_id']} 缺少必需的视频异常区间")
-            s.update(qa_status="reviewed", review_version=2, anomaly_reviewed=True, boundary_reviewed=True,
-                     source_video_anomaly_unknown=False, source_video_anomaly_unlocalized=False,
-                     video_anomaly_unknown_spans=[])
-            if s["is_composite"]:
-                s["delamination_reviewed"] = True
-
-    backups = {}
-    def replace(path, value):
-        original = path.read_bytes()
-        atomic(path, encode(value))
-        backups[path] = original
-
-    try:
-        if human:
-            replace(r.base / TIMELINE, timeline)
-            doc["files"][TIMELINE] = vd._sha(r.base / TIMELINE)
-        replace(r.manifest, doc)
-        info.update(acceptance_status=target_status, manifest_sha256=vd._sha(r.manifest))
-        replace(r.top, top)
-        result = vd.validate_dataset(r.root)
-        meta = dict(r.meta, manifest_sha256=info["manifest_sha256"])
-        sources = vd._index(timeline["sources"], "source_id")
-        records = {i: dict(rec, fingerprint=r.fingerprint(i, sources))
-                   for i, rec in r.records.items()}
-        atomic(r.path, encode(dict(**meta, records=records)))
-    except BaseException:
-        for path, data in reversed(backups.items()):
-            atomic(path, data)
-        raise
-    r.doc, r.sources, r.meta, r.records = doc, sources, meta, records
-    return dict(acceptance=acceptance, validation=result)
+    ids = [i for i in r.queue if i in r.passed]
+    kept, dropped = [], []
+    for pair in r.groups or []:
+        if pair["positive"] in r.passed and pair["control"] in r.passed:
+            kept.append(pair)
+        else:
+            dropped.append(pair["group_id"])
+    if r.groups is not None and not kept:
+        raise ValueError("配对残缺，至少需要一组正例和对照均已通过")
+    files = r.live_files(r.passed)
+    for name, data in files.items():
+        path = target(r.dest, name)
+        if path.exists() and path.read_bytes() != data:
+            raise ValueError(f"{name} 与审核记录不符，请核对输出文件和台账")
+    files["timestamps.jsonl.gz"] = gzip.compress(b"".join(encode(r.times[i]) for i in ids), mtime=0)
+    if r.groups is not None:
+        files["pairs.json"] = encode(kept)
+    files.update(auxiliary_files(r.base, r.passed))
+    members = [dict(r.members[i], material_type=r.passed[i][0]["material_type"]) for i in ids]
+    summary = "通过 {pass}，丢弃 {drop}，待审 {pending}，已改标签 {edited}".format(**r.counts())
+    acceptance = dict(status="human_accepted", method="full_human_review", sampled_n=len(ids),
+                      error_count=0, reviewed_at=now(), notes=(notes + "\n" + summary).strip())
+    version = r.output_dir.name
+    top_path = target(r.output_dir, TOP)
+    if top_path.exists():
+        previous = vd._read(top_path)
+        if previous["upstream"]["git_commit"] != top["upstream"]["git_commit"]:
+            raise ValueError("输出包与源包的上游提交不一致")
+        for name, info in top["splits"].items():
+            if name not in previous["splits"] or not target(r.output_dir, name).exists():
+                previous["splits"][name] = info
+                if name != "train":
+                    previous["non_train_guard"]["by_split"][name] = top["non_train_guard"]["by_split"][name]
+        top = previous
+    top["dataset_version"] = version
+    top["upstream"]["exported_at"] = now()
+    if r.split != "train":
+        top["non_train_guard"]["by_split"][r.split] = vd._guard(members)
+    with transaction() as change:
+        r.sync_media(change, r.passed, clean=True)
+        for name, data in files.items():
+            change(target(r.dest, name), data)
+        hashes = {name: vd._sha(r.dest / name) for name in files}
+        doc = dict(r.doc, dataset_version=version, sources=len(ids), members=members, acceptance=acceptance, files=hashes)
+        manifest = target(r.dest, "manifest.json")
+        change(manifest, encode(doc))
+        top["splits"][r.split] = dict(path=r.split, use=r.rule["use"], sources=len(ids),
+                                      acceptance_status=acceptance["status"], manifest_sha256=vd._sha(manifest))
+        change(top_path, encode(top))
+        validation = vd.validate_dataset(r.output_dir)
+    return dict(acceptance=acceptance, validation=validation, kept_pairs=len(kept), dropped_pairs=dropped)
 
 
 def byte_ranges(header, size):
@@ -310,12 +592,12 @@ def make_server(review, port=8768):
                 if not isinstance(body, dict):
                     raise ValueError("请求体必须为 JSON 对象")
                 token = body.pop("session_token", None)
-                if not isinstance(token, str) or not secrets.compare_digest(token, session_token):
+                if not isinstance(token, str) or not token.isascii() or not secrets.compare_digest(token, session_token):
                     return self.reply({"error": "页面会话已过期或服务已重启，请刷新页面后再操作"}, 409)
                 with lock:
                     result = (review.decide(**body) if path == "/api/decision"
-                              else finalize_acceptance(review, **body))
-            except (ValueError, KeyError, TypeError, OSError, EOFError) as exc:
+                              else finalize_package(review, **body))
+            except (ValueError, KeyError, TypeError, OSError, EOFError, csv.Error, OverflowError) as exc:
                 return self.reply({"error": f"操作失败，{exc}"}, 400)
             self.reply(result)
 
@@ -326,27 +608,22 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("dataset_root")
     p.add_argument("--split", required=True, choices=vd.load_contract()["splits"])
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--sample-size", type=int)
-    mode.add_argument("--all", action="store_true")
-    p.add_argument("--seed", type=int)
-    p.add_argument("--state-file", type=Path)
+    p.add_argument("--output-dir", type=Path)
+    p.add_argument("--state-dir", type=Path)
     p.add_argument("--port", type=int, default=8768)
     p.add_argument("--no-browser", action="store_true")
     actions = p.add_mutually_exclusive_group()
-    actions.add_argument("--show-queue", action="store_true")
-    actions.add_argument("--finalize", choices=[SAMPLED, HUMAN])
+    actions.add_argument("--show-status", action="store_true")
+    actions.add_argument("--finalize", action="store_true")
     p.add_argument("--notes", default="")
     args = p.parse_args()
     try:
-        if args.seed is None and not (args.finalize or args.show_queue):
-            args.seed = 42
-        r = Review(args.dataset_root, args.split, sample_size=args.sample_size, seed=args.seed,
-                   full=args.all, state_file=args.state_file)
+        r = Review(args.dataset_root, args.split, output_dir=args.output_dir, state_dir=args.state_dir)
         if r.warning:
             print(r.warning, file=sys.stderr)
-        if args.finalize or args.show_queue:
-            result = finalize_acceptance(r, args.finalize, args.notes) if args.finalize else r.state()
+        if args.finalize or args.show_status:
+            result = finalize_package(r, args.notes) if args.finalize else dict(
+                split=r.split, output_dir=str(r.output_dir), counts=r.counts(), splits=r.statuses())
             print(json.dumps(result, ensure_ascii=False))
             return
         with make_server(r, args.port) as server:
@@ -357,7 +634,7 @@ def main():
             server.serve_forever()
     except KeyboardInterrupt:
         pass
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, EOFError, OverflowError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, EOFError, csv.Error, OverflowError) as exc:
         p.error(str(exc))
 
 

@@ -1,3 +1,5 @@
+import csv
+import gzip
 import json
 import os
 import subprocess
@@ -13,34 +15,9 @@ from pipeline.dataset import review as rv, virtual_dataset as vd
 from test_virtual_dataset_v2 import (data, legacy, package, probe_fallback, read, refresh, sha, snapshot, write)
 
 
-def session(root, split="train", **kwargs):
-    return rv.Review(root, split, state_file=root.parent / "审核 进度.json", **kwargs)
-
-
-def test_buckets():
-    materials = ["金属", "复材", "高分子", "其他(无机非)"]
-    sources = {}
-    for i in range(120):
-        k = i % 8
-        sources[str(i)] = dict(material_type=materials[k % 4], source_state="未断裂" if k == 0 else "发生断裂",
-                               necking_status="has_necking" if k == 1 else "no_visible_necking",
-                               video_anomaly_spans=[[0, 1]] if k == 2 else [], has_unclamped=k == 3,
-                               has_delamination=k == 5, has_explosive_fracture=k == 6,
-                               audit_flags=["visibility_during_anomaly_pending"] if k == 7 else [])
-    sample = rv.build_queue(sources, 8)
-    assert sample == rv.build_queue(dict(reversed(list(sources.items()))), 8, 42)
-    assert sample != rv.build_queue(sources, 8, 43)
-    assert len({rv.bucket(sources[i]) for i in sample}) == len(sample) == 8
-    assert len(set(rv.build_queue(sources, 3))) == 3
-    assert len(set(rv.build_queue(sources, 40))) == 40
-    assert rv.build_queue(sources, 130) == rv.build_queue(sources) == sorted(sources)
-    with pytest.raises(ValueError):
-        rv.build_queue(sources, 0)
-
-
 @contextmanager
-def serve(r):
-    with rv.make_server(r, 0) as server:
+def serve(r, port=0):
+    with rv.make_server(r, port) as server:
         assert server.server_address[0] == "127.0.0.1"
         thread = threading.Thread(target=server.serve_forever, args=(.02,))
         thread.start()
@@ -61,7 +38,199 @@ def serve(r):
             thread.join()
 
 
-def test_http_resume_range_and_finalize(data):
+def session(root, split="train", **kwargs):
+    return rv.Review(root, split, state_dir=root.parent / "审核 台账", **kwargs)
+
+
+def rows(path):
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+@pytest.fixture
+def source(data):
+    # Use real auxiliary formats in place of the migration fixture's opaque bytes.
+    for split in ("train", "validation", "curves", "test"):
+        base = data / split
+        doc = read(base / "manifest.json")
+        ids = [m["id"] for m in doc["members"]]
+        if split == "curves":
+            doc["members"][0].update(plot="plots/图.png", sync="sync/同步.mp4")
+        if split == "train":
+            doc["files"].pop("labels.csv")
+            (base / "labels.csv").unlink()
+        else:
+            (base / "events.csv").write_bytes(rv.csv_bytes(["id", "事件"], [[i, "备注,1"] for i in ids]))
+            (base / "metadata.jsonl").write_bytes(b"".join(rv.encode({"id": i}) for i in ids))
+            header = rv.COLUMNS[::-1]
+            entries = [dict(id=i, video_path="videos/"+i+".mp4", 标注备注="原备注", 现象_开裂="是",
+                            现象_伸长="否", 现象_断后脱夹="无法判断", 清晰度="保留原值") for i in ids]
+            (base / "labels.csv").write_bytes(rv.csv_bytes(header, ([e.get(k, "") for k in header] for e in entries)))
+        write(base / "manifest.json", doc)
+        refresh(data, split)
+    return data
+
+
+def extend(root, split):
+    base = root / split
+    doc, tl = read(base / "manifest.json"), read(base / rv.TIMELINE)
+    times = vd._timestamps(base / "timestamps.jsonl.gz")
+    for m, s in list(zip(doc["members"], tl["sources"])):
+        sid = m["id"] + "_new"
+        file = f"videos/{sid}.mp4"
+        (base / file).write_bytes((base / m["video"]).read_bytes() + b"extra")
+        doc["members"].append(dict(m, id=sid, video=file, bytes=m["bytes"]+5, sha256=sha(base / file)))
+        tl["sources"].append(dict(s, source_id=sid))
+        times[sid] = dict(times[m["id"]], id=sid)
+    with gzip.open(base / "timestamps.jsonl.gz", "wb") as f:
+        f.writelines(rv.encode(t) for t in times.values())
+    write(base / rv.TIMELINE, tl)
+    top = read(root / rv.TOP)
+    top["splits"][split]["sources"] = doc["sources"] = len(times)
+    if split == "validation":
+        top["non_train_guard"]["by_split"][split] = vd._guard(doc["members"])
+        pairs = read(base / "pairs.json")
+        pairs.append(dict(pairs[0], group_id="g2", positive="vval_a_new", control="vval_b_new"))
+        write(base / "pairs.json", pairs)
+        (base / "labels.csv").unlink()
+        doc["files"].pop("labels.csv")
+    write(root / rv.TOP, top)
+    write(base / "manifest.json", doc)
+    refresh(root, split)
+
+
+def test_paths_and_full_queue(source, monkeypatch):
+    root = source.rename(source.with_name("中文 包-v2"))
+    monkeypatch.setattr(vd, "ROOT", root.parent)
+    r = rv.Review(root, "validation")
+    assert r.output_dir == root.with_name("中文 包-reviewed")
+    assert r.state_dir == root.parent / "_work/v2-review/中文 包-reviewed"
+    assert r.queue == ["vval_a", "vval_b"] and r.counts()["pending"] == 2
+    for out in [root, root.parent, root / "inside"]:
+        with pytest.raises(ValueError, match="互相包含"):
+            session(root, output_dir=out)
+    alias = root.with_name(root.name.upper())
+    if alias.exists() and alias.samefile(root):
+        with pytest.raises(ValueError, match="互相包含"):
+            session(root, output_dir=alias / "临时")
+    for path in [root, root / "ledger", r.output_dir / "ledger"]:
+        with pytest.raises(ValueError, match="台账"):
+            rv.Review(root, "train", state_dir=path)
+    r.output_dir.mkdir()
+    (r.output_dir / "validation").symlink_to(root / "validation")
+    with pytest.raises(ValueError):
+        r.decide("vval_a", "pass")
+    assert not r.path.exists()
+
+
+def test_live_files_retract_resume_and_curves(source):
+    before = snapshot(source)
+    r = session(source, "curves")
+    assert r.output_dir.name == "copy-reviewed"
+    media = ["videos/curve.mp4", "curves/curve.csv", "plots/图.png", "sync/同步.mp4"]
+    r.decide("curve", "pass")
+    assert all(os.path.samefile(r.base / f, r.dest / f) for f in media)
+    assert not r.item("curve")["edited"]
+    assert read(r.dest / rv.TIMELINE)["sources"][0]["qa_status"] == "reviewed"
+    row, = rows(r.dest / "labels.csv")
+    assert list(row) == rv.COLUMNS[::-1] and len(row) == 28
+    assert [row[k] for k in ("现象_开裂", "现象_伸长", "现象_断后脱夹", "清晰度", "标注备注")] == [
+        "是", "否", "无法判断", "保留原值", "原备注"]
+    assert row["断裂帧_前"] == row["断裂时间点"] == row["断裂模式"] == "无"
+    r.decide("curve", "drop", drop_reason="画面失真", note="重做")
+    assert all(not (r.dest / f).exists() for f in media)
+    assert not rows(r.dest / "labels.csv") and not read(r.dest / rv.TIMELINE)["sources"]
+    rejected = r.state_dir / "curves_rejected.csv"
+    assert rows(rejected)[0]["drop_reason"] == "画面失真"
+    r = session(source, "curves")
+    assert r.item("curve")["note"] == "重做"
+    with serve(r) as request:
+        assert request("/media/plot/curve")[1] == request("/media/sync/curve")[1] == b"extra"
+        assert request("/media/video/curve")[1] == (r.base / media[0]).read_bytes()
+    r.decide("curve", "pass")
+    assert not rows(rejected)
+    assert rv.finalize_package(r)["validation"]["splits"] == {"curves": 1}
+    r.decide("curve", "pending")
+    assert r.statuses()["curves"] == "未封包"
+    assert all(not (r.dest / f).exists() for f in media)
+    assert before == snapshot(source)
+
+
+def test_edits_and_normalization(source):
+    before = snapshot(source)
+    r = session(source)
+    edits = dict(authoritative_mode="脆性断裂", authoritative_site="夹持根部", fracture_frame_pre=0,
+                 fracture_frame_post=1, necking_site="标距外非根部", t_necking_start=0,
+                 has_unclamped=True, unclamped_start_sec=.25, has_delamination=True,
+                 delamination_start_sec=.25, has_explosive_fracture=None, note="核对，完成",
+                 video_anomaly_spans=[[.5, .75], [0, .25]])
+    r.decide("aug", "pass", edits)
+    r = session(source)
+    assert r.counts() == {"pass": 1, "drop": 0, "pending": 0, "edited": 1}
+    s, = read(r.dest / rv.TIMELINE)["sources"]
+    assert (s["t_frac_pre"], s["t_frac_post"], s["delamination_reviewed"]) == (0, .25, True)
+    assert s["state_unjudgeable_spans"] == [[.5, .75]] and s["video_anomaly_spans"] == [[0, .25], [.5, .75]]
+    row, = rows(r.dest / "labels.csv")
+    assert list(row) == rv.COLUMNS
+    assert [row[k] for k in ("断裂帧_前", "断裂帧_后", "断裂时间点", "断裂模式", "断裂位置", "异常_未夹紧",
+                              "现象_界面分离", "异常_爆炸性断裂", "现象_颈缩", "异常_视频异常", "标注状态", "标注备注")] == [
+        "0", "1", "0.25", "脆性断裂", "夹持根部", "是", "是", "无法判断", "是", "是", "已标注", "核对，完成"]
+    diffs = {d["field"]: (d["old_value"], d["new_value"]) for d in rows(r.state_dir / "train_label_edits.csv")}
+    assert diffs["note"] == ("", "核对，完成") and diffs["fracture_frame_pre"] == ("1", "0")
+    r.decide("aug", "pass", dict(source_state="未断裂", material_type="金属", necking_status="unjudgeable",
+                                 video_anomaly_spans=[]))
+    s = r.item("aug")["timeline"]
+    assert not s["is_composite"] and not s["delamination_reviewed"] and not s["has_explosive_fracture"]
+    assert all(s.get(k) is None for k in (*rv.FRAMES, *rv.TIMES, "necking_site", "authoritative_site", "t_frac_post"))
+    assert s["state_unjudgeable_spans"] == [] and not s["requires_anomaly_span"]
+    assert rows(r.dest / "labels.csv")[0]["材料类型"] == "金属"
+    rv.finalize_package(r)
+    assert read(r.dest / "manifest.json")["members"][0]["material_type"] == "金属"
+    r.decide("aug", "pass", dict(fracture_frame_pre=None, fracture_frame_post=None,
+                                 fracture_range_lower_sec=.25, fracture_range_upper_sec=.5))
+    assert rows(r.dest / "labels.csv")[0]["断裂时间点"] == ""
+    r.decide("aug", "pass", dict(source_state="无法判断", fracture_range_lower_sec=.25))
+    assert r.item("aug")["timeline"]["fracture_frame_pre"] is None
+    assert snapshot(source) == before
+
+
+def test_incremental_and_pairs(source):
+    for split in ["train", "validation"]:
+        extend(source, split)
+    before = snapshot(source)
+    r = session(source)
+    with pytest.raises(ValueError, match="至少"):
+        rv.finalize_package(r)
+    r.decide("aug_new", "pass")
+    result = rv.finalize_package(r, "第一批")
+    assert result["validation"] == vd.validate_dataset(r.output_dir)
+    assert result["validation"]["splits"] == {"train": 1}
+    assert "待审 1" in result["acceptance"]["notes"]
+    assert read(r.output_dir / rv.TOP)["non_train_guard"] == r.top["non_train_guard"]
+    r.decide("aug", "pass")
+    assert [row["id"] for row in rows(r.dest / "labels.csv")] == r.queue
+    rv.finalize_package(r)
+    train = snapshot(r.dest)
+    v = session(source, "validation")
+    v.decide("vval_a_new", "pass")
+    v.decide("vval_b_new", "drop")
+    with pytest.raises(ValueError, match="配对残缺"):
+        rv.finalize_package(v)
+    v.decide("vval_a", "pass")
+    v.decide("vval_b", "pass")
+    extra = v.dest / "videos/stale.mp4"
+    extra.write_bytes(b"stale")
+    result = rv.finalize_package(v)
+    assert not extra.exists() and result["kept_pairs"] == 1 and result["dropped_pairs"] == ["g2"]
+    assert result["validation"]["splits"] == {"train": 2, "validation": 3}
+    assert result["validation"] == vd.validate_dataset(v.output_dir)
+    assert len(read(v.output_dir / rv.TOP)["splits"]) == 4
+    assert set(vd._timestamps(v.dest / "timestamps.jsonl.gz")) == set(v.passed)
+    assert snapshot(r.dest) == train and snapshot(source) == before
+    assert session(source).statuses()["validation"] == "human_accepted"
+def test_http_range_and_token(source):
+    data = source
     video = data / "validation/videos/vval_a.mp4"
     if video.stat().st_size < 100:  # fixture fallback without ffmpeg
         video.write_bytes(b"x" * 256)
@@ -80,9 +249,9 @@ def test_http_resume_range_and_finalize(data):
     raw = video.read_bytes()
     before = snapshot(data)
     url = "/media/video/vval_a"
-    r = session(data, "validation", sample_size=1)
+    r = session(data, "validation")
     with serve(r) as request:
-        assert "同期标签" in request("/")[1].decode()
+        assert "核对与当场改标签" in request("/")[1].decode()
         state = request("/api/state")[1]
         token = state["session_token"]
         assert isinstance(token, str) and len(token) == 32
@@ -105,302 +274,166 @@ def test_http_resume_range_and_finalize(data):
             with pytest.raises(HTTPError) as err:
                 request(path)
             assert err.value.code == 404
-        for item in [dict(session_token=token, source_id="xxx", decision="pass"),
-                     dict(session_token=token, source_id="vval_a", decision="maybe"),
-                     dict(session_token=token, source_id="vval_a", decision="issue", tags="bad")]:
+        addr = res.url.split("/media")[0]
+        port = int(addr.rsplit(":", 1)[1])
+        body = dict(source_id="vval_a", decision="pass")
+        bad_edits = [dict(material_type="塑料"), dict(source_state=1), dict(necking_status="pending"),
+                     dict(authoritative_mode=None), dict(authoritative_site="未知"), dict(necking_site=None),
+                     dict(fracture_frame_pre=True), dict(fracture_frame_post=3), dict(fracture_frame_post=1),
+                     dict(fracture_frame_pre=None), dict(t_necking_start=.5), dict(has_unclamped=True),
+                     dict(has_delamination=1), dict(has_unclamped="否"), dict(has_explosive_fracture=0),
+                     dict(has_delamination=True, delamination_start_sec=False),
+                     dict(has_unclamped=True, unclamped_start_sec=.25),
+                     dict(material_type="金属", has_delamination=None), dict(qa_status="reviewed"), dict(note=[]),
+                     dict(source_state="未断裂", has_explosive_fracture=True),
+                     dict(video_anomaly_spans=[[.1, .5]]), dict(video_anomaly_spans=[[0, .6]]),
+                     dict(video_anomaly_spans=[[0, 1]]), dict(video_anomaly_spans=[[.5, .5]]),
+                     dict(video_anomaly_spans=[[0, True]]), dict(video_anomaly_spans=[None])]
+        for edits in bad_edits:
             with pytest.raises(HTTPError) as err:
-                request("/api/decision", item)
-            assert err.value.code == 400
-        with pytest.raises(HTTPError) as err:
-            request("/api/decision", dict(source_id="vval_a", decision="pass"))
-        assert err.value.code == 409
-        request("/api/decision", dict(session_token=token, source_id="vval_a", decision="issue", tags=["标签不符"], note="核对"))
-        assert snapshot(data) == before
-    with serve(session(data, "validation")) as request:
-        state2 = request("/api/state")[1]
-        token2 = state2["session_token"]
-        assert token2 != token
-        row = state2["queue"][0]
-        assert (row["decision"], row["note"], row["tags"]) == ("issue", "核对", ["标签不符"])
-        with pytest.raises(HTTPError) as err:
-            request("/api/finalize", dict(session_token=token2, target_status=rv.HUMAN))
-        assert err.value.code == 400 and "vval_a" in json.load(err.value)["error"]
-        for sid in r.queue:
-            request("/api/decision", dict(session_token=token2, source_id=sid, decision="pass"))
-        result = request("/api/finalize", dict(session_token=token2, target_status=rv.HUMAN, notes="全审"))[1]
-        assert result["acceptance"]["notes"] == "全审" and result["validation"]["sources"] == 6
-        assert request("/api/state")[1]["queue"][0]["timeline"]["qa_status"] == "reviewed"
-    assert session(data, "validation").state()["counts"]["pass"] == 2
-
-
-def test_media_and_symlink_escape(data):
-    path = data / "curves/manifest.json"
-    doc = read(path)
-    doc["members"][0].update(plot="plots/图.png", sync="sync/同步.mp4")
-    write(path, doc)
-    refresh(data, "curves")
-    with serve(session(data, "curves")) as request:
-        assert request("/media/plot/curve")[1] == request("/media/sync/curve")[1] == b"extra"
-        plot = data / "curves/plots/图.png"
-        plot.rename(plot.with_suffix(".old"))
-        plot.symlink_to(data / "dataset_manifest.json")
-        with pytest.raises(HTTPError) as err:
-            request("/media/plot/curve")
-        assert err.value.code == 404
-
-
-@pytest.mark.parametrize("split", ["train", "curves"])
-def test_sampled(data, split):
-    r = session(data, split)
-    assert r.meta["sample_size"] == (40 if split == "train" else 16)
-    with pytest.raises(ValueError, match="未审"):
-        rv.finalize_acceptance(r, rv.SAMPLED)
-    r.decide(r.queue[0], "issue")
-    original = (r.base / rv.TIMELINE).read_bytes()
-    a = rv.finalize_acceptance(r, rv.SAMPLED, "抽检")["acceptance"]
-    assert a["status"] == rv.SAMPLED and a["method"] == "stratified_sampling"
-    assert a["sampled_n"] == a["error_count"] == 1
-    assert all(s in a["notes"] for s in ("抽检", "seed=42", "mode=stratified", r.queue[0]))
-    assert a["reviewed_at"].endswith("+00:00") and (r.base / rv.TIMELINE).read_bytes() == original
-    assert read(r.manifest)["acceptance"] == a
-    assert read(r.top)["splits"][split]["manifest_sha256"] == sha(r.manifest)
-    vd.validate_dataset(data)
-    full = session(data, split, full=True)
-    assert full.warning and full.meta["mode"] == "all"
-    full.decide(full.queue[0], "pass")
-    rv.finalize_acceptance(full, rv.HUMAN)
-    vd.validate_dataset(data)
-    with pytest.raises(ValueError, match="已完成"):
-        rv.finalize_acceptance(full, rv.SAMPLED)
-
-
-@pytest.mark.parametrize("split", ["validation", "test"])
-def test_human_hardlinks(data, split):
-    r = session(data, split)
-    a, b = r.queue
-    r.decide(a, "pass")
-    with pytest.raises(ValueError, match=b):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    r.decide(b, "issue")
-    with pytest.raises(ValueError, match=b):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    r.decide(b, "pass")
-    with pytest.raises(ValueError, match="不支持"):
-        rv.finalize_acceptance(r, rv.SAMPLED)
-    timeline = r.base / rv.TIMELINE
-    video = r.base / r.members[a]["video"]
-    paths = [video, timeline, r.manifest, r.top]
-    originals = {p: p.read_bytes() for p in paths}
-    for p in paths:
-        os.link(p, data.parent / p.name)
-    acc = rv.finalize_acceptance(r, rv.HUMAN)["acceptance"]
-    for p in paths:
-        link = data.parent / p.name
-        assert link.read_bytes() == originals[p]
-        assert (os.stat(p).st_ino == os.stat(link).st_ino) == (p == video)
-    assert acc["sampled_n"] == 2 and acc["error_count"] == 0 and acc["method"] == "full_human_review"
-    assert read(r.top)["splits"][split]["manifest_sha256"] == sha(r.manifest)
-    assert read(r.manifest)["files"][rv.TIMELINE] == sha(timeline)
-    assert read(timeline)["qa_status"] == "reviewed"
-    for s in read(timeline)["sources"]:
-        assert s["qa_status"] == "reviewed" and s["review_version"] == 2
-        assert s["anomaly_reviewed"] and s["boundary_reviewed"] and s["delamination_reviewed"]
-        assert not s["source_video_anomaly_unknown"] and not s["source_video_anomaly_unlocalized"]
-        assert s["video_anomaly_unknown_spans"] == []
-    vd.validate_dataset(data)
-
-
-def test_dirty_missing_and_rollback(data, monkeypatch):
-    r = session(data)
-    r.decide("aug", "pass")
-    top = read(r.top)
-    top["upstream"]["working_tree_dirty"] = True
-    write(r.top, top)
-    with pytest.raises(ValueError, match="干净主线"):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    top["upstream"]["working_tree_dirty"] = False
-    write(r.top, top)
-    original = vd.validate_dataset
-    before = {p: p.read_bytes() for p in (r.top, r.manifest, r.base / rv.TIMELINE, r.path)}
-
-    def fail_after_write(root, **kwargs):
-        if read(r.top)["splits"]["train"]["acceptance_status"] == rv.HUMAN:
-            assert kwargs == {}
-            raise ValueError("模拟校验失败")
-        assert kwargs == dict(check_video_hashes=False, check_curves=False)
-        return original(root, **kwargs)
-
-    monkeypatch.setattr(vd, "validate_dataset", fail_after_write)
-    with pytest.raises(ValueError, match="模拟校验失败"):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    assert all(p.read_bytes() == old for p, old in before.items())
-    assert r.state()["acceptance"] == vd.PREVIEW
-    original(data)
-    r.top.rename(data / "missing")
-    with pytest.raises(FileNotFoundError):
-        rv.finalize_acceptance(r, rv.HUMAN)
-
-
-def test_resume_and_refresh(data):
-    r = session(data)
-    r.decide("aug", "pass")
-    assert session(data, seed=7).warning
-    with pytest.raises(ValueError, match="不匹配"):
-        session(data, "test")
-    with pytest.raises(ValueError, match="之外"):
-        rv.Review(data, "train", state_file=data / "progress.json")
-    path = r.base / rv.TIMELINE
-    timeline = read(path)
-    timeline["sources"][0].update(requires_anomaly_span=True, video_anomaly_spans=[], state_unjudgeable_spans=[])
-    write(path, timeline)
-    refresh(data)
-    with pytest.raises(ValueError, match="刷新"):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    new = session(data)
-    assert new.warning and new.state()["counts"]["pending"] == 1
-    new.decide("aug", "pass")
-    before = snapshot(data)
-    with pytest.raises(ValueError, match="缺少"):
-        rv.finalize_acceptance(new, rv.HUMAN)
+                request("/api/decision", dict(body, session_token=token, edits=edits))
+            assert err.value.code == 400 and "操作失败" in json.load(err.value)["error"]
+        assert not r.path.exists() and not r.output_dir.exists()
+        item = request("/api/decision", dict(body, session_token=token, note="已核对"))[1]["item"]
+        assert item["edited"] and item["note"] == "已核对"
+    with serve(session(data, "validation"), port) as request:
+        new_token = request("/api/state")[1]["session_token"]
+        assert new_token != token
+        for path, payload in [("/api/decision", body), ("/api/finalize", {})]:
+            for extra in ({}, {"session_token": token}):
+                with pytest.raises(HTTPError) as err:
+                    request(path, {**payload, **extra})
+                assert err.value.code == 409
+        request("/api/decision", dict(body, source_id="vval_b", session_token=new_token))
+        result = request("/api/finalize", dict(session_token=new_token, notes="确认"))[1]
+        assert result["validation"]["sources"] == 2 and result["kept_pairs"] == 1
     assert before == snapshot(data)
 
 
-def test_cli(data):
-    r = session(data, full=True)
-    cmd = [sys.executable, "-m", "pipeline.dataset.review", str(data), "--split", "train",
-           "--state-file", str(r.path), "--all"]
-    assert json.loads(subprocess.check_output(cmd + ["--show-queue"]))["mode"] == "all"
-    assert subprocess.run(cmd + ["--finalize", rv.HUMAN], capture_output=True).returncode != 0
-    r.decide("aug", "pass")
-    result = json.loads(subprocess.check_output(cmd + ["--finalize", rv.HUMAN, "--notes", "测试"]))
-    assert result["acceptance"]["notes"] == "测试"
+def test_fingerprint_changed_and_unchanged(source):
+    r = session(source, "test")
+    for i in r.queue:
+        r.decide(i, "pass", note="已核对")
+    p = r.base / "labels.csv"
+    p.write_bytes(p.read_bytes().replace("原备注".encode(), "已变".encode(), 1))
+    refresh(source, "test")
+    new = session(source, "test")
+    assert new.warning and new.item("vtest_a")["decision"] == "pending"
+    assert new.item("vtest_b")["decision"] == "pass" and new.item("vtest_b")["note"] == "已核对"
+    assert [row["id"] for row in rows(new.dest / "labels.csv")] == ["vtest_b"]
+    assert not (new.dest / "videos/vtest_a.mp4").exists()
+    assert not session(source, "test").warning
 
 
-def test_partial_replace_failure_rolls_back(data, monkeypatch):
-    r = session(data)
-    r.decide("aug", "pass")
-    before = {p: p.read_bytes() for p in (r.top, r.manifest, r.base / rv.TIMELINE, r.path)}
-    replace = os.replace
-
-    def fail_top(src, dst):
-        if dst == r.top:
-            raise OSError("无法更新顶层清单")
-        replace(src, dst)
-
-    monkeypatch.setattr(os, "replace", fail_top)
-    with pytest.raises(OSError, match="顶层清单"):
-        rv.finalize_acceptance(r, rv.HUMAN)
-    assert all(p.read_bytes() == old for p, old in before.items())
-    vd.validate_dataset(data)
-
-
-def test_cli_saved_sampling_parameters(data):
-    r = session(data, seed=123, sample_size=1)
-    r.decide("aug", "pass")
-    cmd = [sys.executable, "-m", "pipeline.dataset.review", str(data), "--split", "train",
-           "--state-file", str(r.path)]
-    assert json.loads(subprocess.check_output(cmd + ["--show-queue"]))["sample_size"] == 1
-    result = json.loads(subprocess.check_output(cmd + ["--finalize", rv.SAMPLED]))
-    assert "seed=123" in result["acceptance"]["notes"]
-
-
-def test_state_atomic_reset_and_default_path(data, tmp_path, monkeypatch):
-    monkeypatch.setattr(vd, "ROOT", tmp_path)
-    r = rv.Review(data, "train")
-    assert r.path == tmp_path.resolve() / "_work/v2-review/fixture/train.json"
-    r.decide("aug", "pass")
-    saved = r.path.read_bytes()
-    with monkeypatch.context() as patch:
-        def fail_save(*_):
-            raise OSError("保存失败")
-        patch.setattr(os, "replace", fail_save)
-        with pytest.raises(OSError, match="保存失败"):
-            r.decide("aug", "issue")
-        assert r.path.read_bytes() == saved and r.records["aug"]["decision"] == "pass"
-        assert list(r.path.parent.iterdir()) == [r.path]
-    r.decide("aug", "pending")
-    assert rv.Review(data, "train").state()["counts"]["pending"] == 1
-    with pytest.raises(ValueError, match="未审"):
-        rv.finalize_acceptance(r, rv.SAMPLED)
-    state = read(r.path)
-    state["dataset_version"] = "another"
-    write(r.path, state)
-    with pytest.raises(ValueError, match="不匹配"):
-        rv.Review(data, "train")
-
-
-@pytest.mark.parametrize("target", [rv.SAMPLED, rv.HUMAN])
-@pytest.mark.parametrize("tamper", ["video_bytes", "curve_missing", "curve_value"])
-def test_finalize_rejects_tampered_media_or_curve_and_rolls_back(data, target, tamper):
-    r = session(data, "curves", full=(target == rv.HUMAN))
+@pytest.mark.parametrize("tamper", ["video", "curve", "labels", "injected"])
+def test_rollback_existing_output(source, tamper, monkeypatch):
+    r = session(source, "curves")
     r.decide("curve", "pass")
-    video = data / "curves/videos/curve.mp4"
-    curve = data / "curves/curves/curve.csv"
-    if tamper == "video_bytes":
-        raw = video.read_bytes()
-        video.write_bytes(bytes([raw[0] ^ 0xFF]) + raw[1:])
-    elif tamper == "curve_missing":
-        curve.unlink()
+    rv.finalize_package(r, "首次")
+    r.decide("curve", "pass", note="再次")
+    extra = r.dest / "videos/多余.mp4"
+    extra.write_bytes(b"extra")
+    if tamper == "injected":
+        original = vd.validate_dataset
+
+        def fail(root, **kwargs):
+            if root == r.output_dir:
+                assert not kwargs and not extra.exists()
+                assert "重封" in read(r.dest / "manifest.json")["acceptance"]["notes"]
+                raise ValueError("模拟最终检查失败")
+            return original(root, **kwargs)
+        monkeypatch.setattr(vd, "validate_dataset", fail)
+    elif tamper == "labels":
+        (r.dest / "labels.csv").write_bytes(b"wrong")
     else:
-        old_text = curve.read_text(encoding="utf-8")
-        lines = old_text.splitlines()
-        cells = lines[-1].split(",")
-        cells[-1] = "999.0"
-        lines[-1] = ",".join(cells)
-        new_text = "\n".join(lines) + "\n"
-        assert new_text != old_text
-        curve.write_text(new_text, encoding="utf-8")
-    before = {p: p.read_bytes() for p in (r.top, r.manifest, r.base / rv.TIMELINE, r.path)}
+        file = r.base / r.members["curve"][tamper]
+        file.write_bytes(file.read_bytes() + b"corrupt")
+    before = snapshot(source.parent)
     with pytest.raises(ValueError):
-        rv.finalize_acceptance(r, target)
-    assert all(p.read_bytes() == old for p, old in before.items())
-    assert r.state()["acceptance"] == vd.PREVIEW
+        rv.finalize_package(r, "重封")
+    assert snapshot(source.parent) == before
 
 
-def test_stale_session_rejected_after_restart(data):
-    r1 = session(data, "train", full=True)
-    with rv.make_server(r1, 0) as s1:
-        port = s1.server_port
-        t1 = threading.Thread(target=s1.serve_forever, args=(.02,))
-        t1.start()
-        try:
-            with urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as res:
-                old_token = json.loads(res.read())["session_token"]
-        finally:
-            s1.shutdown()
-            t1.join()
+def test_io_failure_reverts_files_and_records(source, monkeypatch):
+    r = session(source)
+    r.decide("aug", "pass")
+    before = snapshot(source.parent)
+    replace = os.replace
+    for target, action in [(r.path, lambda: r.decide("aug", "drop")),
+                           (r.output_dir / rv.TOP, lambda: rv.finalize_package(r))]:
+        def fail(src, dst):
+            if dst == target:
+                raise OSError("模拟写入失败")
+            replace(src, dst)
+        monkeypatch.setattr(os, "replace", fail)
+        with pytest.raises(OSError, match="模拟写入失败"):
+            action()
+        assert snapshot(source.parent) == before
+        assert r.item("aug")["decision"] == "pass"
 
-    # Mutate timeline label and refresh manifests, then restart on the exact same port.
-    tl_path = data / "train" / rv.TIMELINE
-    tl = read(tl_path)
-    tl["sources"][0].update(has_unclamped=True, unclamped_start_sec=0)
-    write(tl_path, tl)
-    refresh(data, "train")
-    before = {p: p.read_bytes() for p in (data / "dataset_manifest.json", data / "train/manifest.json", tl_path)}
 
-    r2 = session(data, "train", full=True)
-    with rv.make_server(r2, port) as s2:
-        t2 = threading.Thread(target=s2.serve_forever, args=(.02,))
-        t2.start()
-        try:
-            for endpoint, payload in [
-                ("/api/decision", dict(session_token=old_token, source_id="aug", decision="pass")),
-                ("/api/decision", dict(source_id="aug", decision="pass")),
-                ("/api/finalize", dict(session_token=old_token, target_status=rv.HUMAN)),
-                ("/api/finalize", dict(target_status=rv.HUMAN)),
-            ]:
-                req = Request(
-                    f"http://127.0.0.1:{port}{endpoint}",
-                    data=json.dumps(payload).encode(),
-                    headers={"Content-Type": "application/json"},
-                )
-                with pytest.raises(HTTPError) as err:
-                    urlopen(req, timeout=5)
-                assert err.value.code == 409
-        finally:
-            s2.shutdown()
-            t2.join()
+def test_dirty_and_cli(source):
+    top = read(source / rv.TOP)
+    top["upstream"]["working_tree_dirty"] = True
+    write(source / rv.TOP, top)
+    r = session(source)
+    r.decide("aug", "pass")
+    with pytest.raises(ValueError, match="工作树"):
+        rv.finalize_package(r)
+    cmd = [sys.executable, "-m", "pipeline.dataset.review", str(source), "--split", "train",
+           "--state-dir", str(r.state_dir), "--output-dir", str(r.output_dir)]
+    assert json.loads(subprocess.check_output(cmd + ["--show-status"]))["counts"]["pass"] == 1
+    assert subprocess.run(cmd + ["--finalize"], capture_output=True).returncode != 0
+    top["upstream"]["working_tree_dirty"] = False
+    write(source / rv.TOP, top)
+    result = json.loads(subprocess.check_output(cmd + ["--finalize", "--notes", "通过"]))
+    assert result["acceptance"]["status"] == "human_accepted"
 
-    assert not r2.path.exists()
-    assert all(p.read_bytes() == old for p, old in before.items())
-    assert r2.state()["counts"]["pending"] == 1
+
+def test_media_escape_and_cross_device(source, monkeypatch):
+    import errno
+    r = session(source, "curves")
+    def cross_device(*args):
+        raise OSError(errno.EXDEV, "cross-device")
+    monkeypatch.setattr(os, "link", cross_device)
+    r.decide("curve", "pass")
+    video = r.members["curve"]["video"]
+    assert not os.path.samefile(r.base / video, r.dest / video)
+    rv.finalize_package(r)
+    plot = r.base / r.members["curve"]["plot"]
+    plot.unlink()
+    plot.symlink_to(source / rv.TOP)
+    with serve(r) as request, pytest.raises(HTTPError) as err:
+        request("/media/plot/curve")
+    assert err.value.code == 404
+
+
+def test_browser_numeric_roundtrip_and_audit_cleanup(source):
+    path = source / "train" / rv.TIMELINE
+    timeline = read(path)
+    timeline["sources"][0]["audit_flags"] += ["delamination_unknown", "visibility_during_anomaly_pending"]
+    write(path, timeline)
+    refresh(source)
+    r = session(source)
+    # JS JSON.stringify serializes a zero PTS as 0 even if the original JSON used 0.0.
+    edits = {k: r.sources["aug"].get(k) for k in rv.FIELDS}
+    edits.update(t_necking_start=0, video_anomaly_spans=[[0, .25], [.25, .75]])
+    assert not r.decide("aug", "pass", edits)["item"]["edited"]
+    resumed = session(source)
+    rv.finalize_package(resumed)
+    resumed.decide("aug", "pass", {"video_anomaly_spans": []})
+    assert resumed.item("aug")["timeline"]["audit_flags"] == ["simulated_fracture_boundary"]
+    rv.finalize_package(session(source))
+
+
+def test_auxiliary_subset_and_real_edit_of_onset(source):
+    r = session(source, "validation")
+    for i in r.queue:
+        r.decide(i, "pass", {"t_necking_start": .25, "video_anomaly_spans": []})
+    assert rows(r.state_dir / "validation_label_edits.csv")[0]["id"] == r.queue[0]
+    rv.finalize_package(r)
+    assert [row["id"] for row in rows(r.dest / "events.csv")] == r.queue
+    assert [json.loads(line)["id"] for line in (r.dest / "metadata.jsonl").read_text().splitlines()] == r.queue
+    subset = dict(rv.auxiliary_files(r.base, {r.queue[1]}))
+    assert r.queue[0].encode() not in subset["events.csv"] and r.queue[0].encode() not in subset["metadata.jsonl"]
+    assert json.loads(subset["metadata.jsonl"])["id"] == r.queue[1]

@@ -28,22 +28,48 @@ python3 -m pipeline.dataset.virtual_dataset validate "virtual-media/新版预览
 校验器会核对本地分区的清单、摘要、时间轴和媒体，并用非训练分区的隔离清单检查交叉重叠。
 缺席分区的文件内容无法在本地复验。
 
-## 分级签收
+## 逐条审片与阶段性封包
 
-- 迁移结果一律为 `preview`，时间轴为 `machine_ready`。结构校验通过不能代替画面、材料和标签复核。
-- train 只用于训练增广，curves 只用于曲线配对。两者允许分层抽检 `sampled_accepted`，
-  记录 `stratified_sampling`、正数样本量、错误数、复核时间和备注，也可逐条人工签收。
-- validation 与 test 分别用于虚拟验证和留出测试，正式使用须 `human_accepted`。
-  记录 `full_human_review` 和复核时间，逐条确认边界与异常，复材还须确认分层，再将时间轴置为 `reviewed`。
-- 任一正式签收都要求从干净工作树导出。按真实复核结果更新分区 acceptance、files 摘要、
-  顶层分区状态和 manifest_sha256，重新运行 validate。非训练分区始终禁止用于训练。
+迁移得到的源包为 `preview`，时间轴为 `machine_ready`。使用 Python 3.11+ 在仓库根目录启动本地审核页。
+服务仅监听 `127.0.0.1`，默认端口为 8768。可用 `--port` 改端口，或加 `--no-browser` 后自行打开终端中的地址。
 
-运行 `python3 -m pipeline.dataset.review "virtual-media/新版预览" --split train` 打开本机审片页。
-train 默认抽 40 条，curves 抽 16 条，可用 `--sample-size 20 --seed 42` 调整或用 `--all` 全审。
-validation、test 始终全审。按 A 通过、D 记问题、R 重置，方向键换片，空格控制播放。
-进度存于 `_work/v2-review/<版本>/<分区>.json`，可用 `--state-file` 指定包外路径。
-追加 `--show-queue` 输出队列与进度 JSON。沿用看片时的抽样参数，加 `--finalize sampled_accepted --notes "复核说明"` 可直接签收。
-全员通过后可用 `--finalize human_accepted`。签收会替换包内相关 JSON 并自检，校验失败自动恢复。
+```bash
+src="virtual-media/roi34-20261221-r2-v2"
+python3 -m pipeline.dataset.review "$src" --split train
+```
+
+按源清单顺序加载所选分区的全部视频。重启时回到首条待看视频，源条目指纹有变化时撤销对应旧决定并提示。
+请逐条确认画面、材料、事件边界和异常，复材还要确认界面分离。可用左右键切换视频，空格播放或暂停。
+
+- **A 保存并通过**。标签正确时直接按 A。有误时修改右侧字段，暂停并用「取当前帧」写入帧号或原始 PTS。
+  范围断裂须清空两个精确帧再填上下界。视频异常使用左闭右开区间，终点可取片尾。恢复原标签后仍须按 A 保存。
+- **D 丢弃**。可选快捷原因或填写说明。只移除输出目录中的关联文件和记录，在「已丢弃」中仍可回看源片并重新通过。
+  **R 重置**会将这一条退回待看。切换视频前请保存需要保留的修改。
+- **封包校验**只收录当前已通过的条目，至少需要一条。可以按批次重复封包，无需先看完整个分区。
+  validation 和 test 仅保留双方均通过的配对，至少要有一组完整配对。剩余单条仍收录，弹窗列出移除的配对 ID。
+
+源目录只读。默认输出在同级目录，名称去掉末尾的 `-v2` 再加 `-reviewed`，上例为
+`virtual-media/roi34-20261221-r2-reviewed`。用 `--output-dir` 指定独立目录，两包不得相互包含。
+默认台账位于仓库的 `_work/v2-review/<输出目录名>/`，可用 `--state-dir` 指到两包之外。
+同一批次请固定这两个路径，使用专用空目录起步，避免多个服务同时写同一输出包。
+
+每次决定立即更新通过样本的 28 列 `labels.csv`（UTF-8 BOM）、`timeline_v2.json` 及关联媒体。
+同盘使用硬链接，跨盘复制。**不要原地编辑媒体或曲线**。台账中的 `<分区>_progress.json` 用于续审，
+`<分区>_rejected.csv` 和 `<分区>_label_edits.csv` 分别记录当前丢弃原因和已通过样本相对源标签的改动。
+
+命令行也可查看进度并封包。指定了自定义路径时，以下命令须带上相同的路径参数。
+
+```bash
+python3 -m pipeline.dataset.review "$src" --split train --show-status
+python3 -m pipeline.dataset.review "$src" --split train --finalize --notes "第一批逐条核对"
+python3 -m pipeline.dataset.virtual_dataset validate "virtual-media/roi34-20261221-r2-reviewed"
+```
+
+源包须由干净工作树导出。封包会重建该分区的时间戳、配对、附表、清单和摘要，保留其他已封分区和非训练隔离信息。
+每条时间轴标为 `reviewed`，分区按 `full_human_review` 记为 `human_accepted`。完整检查包含视频哈希和曲线，
+失败时回滚本次封包。继续修改后输出回到过渡状态，须重新封包校验成功才能交付。
+校验会读取包内所有本地分区，请先封好当前分区再开始下一分区。train 仅用于增广，validation 用于虚拟验证，
+test 用于留出测试，curves 用于曲线配对。任何非训练分区均禁止用于训练。程序校验不能代替人工核对。
 
 ## 后续接入 pipeline 的四项适配
 
