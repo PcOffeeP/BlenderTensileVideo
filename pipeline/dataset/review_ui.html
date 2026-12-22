@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拉伸视频 · 逐条审核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#182e42;font:15px/1.5 system-ui,sans-serif}
+header,.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{padding:14px 3vw;background:white;border-bottom:1px solid #dde4ea}
+main{max-width:1380px;margin:16px auto;padding:0 2vw;display:grid;grid-template-columns:1.15fr 1fr;gap:16px}
+section,aside,dialog{background:white;border:1px solid #dde4ea;border-radius:16px;padding:18px;min-width:0;overflow-wrap:anywhere}
+button,select,input{border:1px solid #cfdae4;background:white;color:inherit;font:inherit;border-radius:8px;padding:7px 11px;max-width:100%}
+button,select{cursor:pointer}button:hover,button.on{background:#e1f2ff;color:#145c98;border-color:#71b7ea}
+b,#status{background:#e5f3f1;color:#006b60;padding:4px 10px;border-radius:6px}#counts{margin-right:auto}
+#stage{display:flex;justify-content:center;background:#101d28;border-radius:10px;overflow:hidden}
+video{height:min(54vh,670px);aspect-ratio:3/4;min-width:0;object-fit:contain}video.wide{width:100%}
+h2{margin:0;font-size:19px}h3{font-size:15px;color:#597085;margin:16px 0 8px}.bar{margin:10px 0}
+#flags,#warning,#error{background:#fff3dc;color:#934000;padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}#error.ok{background:#e5f3f1;color:#006b60}
+:empty:is(#flags,#warning,#error,#pairs,#events,#tools){display:none}#note,#notes,img{width:100%}
+#actions button{flex:1;font-size:17px;padding:11px}.primary,#pass{background:#086c63;color:white}#drop{background:#b84927;color:white}
+dialog{width:min(92vw,550px);color:inherit}dialog::backdrop{background:#10293d66}#clock{font-variant-numeric:tabular-nums}
+@media(max-width:850px){main{grid-template-columns:1fr}video{height:45vh}}
+#fields,.line{display:flex;flex-wrap:wrap;align-items:center;gap:6px}#fields{align-items:stretch}
+#fields label{flex:1 1 43%;display:flex;align-items:center;justify-content:space-between;gap:6px;color:#476077}
+#fields select{min-width:0;flex:1;color:#182e42}#fields button,#fields select{padding:4px 7px;font-size:14px}
+.line{width:100%;font-size:14px;background:#f3f6f9;padding:4px;border-radius:6px}.line output{margin-right:auto;font-variant-numeric:tabular-nums}
+#fields h3{width:100%;margin:6px 0 0}#fields label:has(:disabled){opacity:.55}
+#actions{position:sticky;bottom:0;background:white;padding:8px 0 max(8px,env(safe-area-inset-bottom));margin-bottom:0;z-index:5}
+textarea{border:1px solid #cfdae4;border-radius:8px;font:inherit;padding:8px;resize:vertical}
+#reason{flex:1;width:120px}button:disabled{opacity:.45;cursor:default}#plot{width:min(94vw,1000px)}
+#pairs strong{color:#ad3818}#sealed{font-size:13px;color:#597085}
+#brief{display:none;background:#f3f6f9;border-radius:8px;padding:8px 10px;font-size:14px;line-height:1.6}
+details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:4px 0}
+@media(min-width:851px){section{position:sticky;top:10px;align-self:start}}
+@media(max-width:850px){
+  header{padding:10px 3vw;gap:6px}main{margin:8px auto;padding:0 2vw 12px;gap:10px}
+  section,aside{padding:12px;border-radius:12px}video{height:min(46vh,520px)}
+  #brief{display:block}#actions button{min-height:46px;font-size:16px}
+  #nav button,#rates button,#events button{min-height:38px}
+}
+</style>
+<header><strong id="name">逐条审核</strong><b id="status"></b><span id="counts"></span>
+<select disabled id="filter" aria-label="筛选"><option value="all">全部</option><option value="pending">待看</option><option value="pass">已通过</option><option value="drop">已丢弃</option><option value="edited">已改标签</option><option value="flags">含待核查标记</option></select>
+<button disabled id="refresh" title="同步多端最新进度">↻ 同步</button><button disabled class="primary" id="open">封包校验</button></header>
+<div id="warning" role="status"></div>
+<main><section>
+<div class="bar"><h2 id="id"></h2><b id="decision"></b><span id="pos"></span></div>
+<div id="stage"><video id="v" controls muted loop playsinline preload="metadata"></video><video id="peer" hidden muted playsinline preload="metadata"></video></div>
+<div class="bar" id="rates"><label><input type="checkbox" id="loop" checked>循环</label><span id="clock"></span></div>
+<div class="bar" id="nav"><button id="prev">← 上一条</button><button id="play">播放 / 暂停</button><button id="next">下一条 →</button></div>
+<div class="bar" id="events"></div><div class="bar" id="tools"></div><div id="pairs"></div>
+</section><aside>
+<div id="brief"></div><div id="flags"></div>
+<details id="editor" open><summary><span>核对与当场改标签（点击展开/收起）</span><button type="button" id="restore">恢复原标签</button></summary>
+<div id="fields"></div>
+<h3>标注备注</h3><textarea rows="2" id="note" aria-label="标注备注"></textarea>
+<div class="bar" id="tags"><input id="reason" placeholder="丢弃原因" aria-label="丢弃原因"></div>
+</details>
+<div id="actions" class="bar"><button id="pass">保存并通过 A</button><button id="drop">丢弃此视频 D</button><button id="reset">重置 R</button></div>
+</aside></main>
+<dialog id="modal"><h2>封包校验</h2><p id="summary"></p><p id="sealed"></p>
+<input id="notes" placeholder="封包备注（可选）"><p id="error" role="alert"></p><div class="bar"><button id="cancel">关闭</button><button class="primary" id="confirm">确认封包</button></div></dialog>
+<dialog id="plot"><button id="closePlot">关闭曲线图</button><img id="chart" alt="同步曲线图"></dialog>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), peer=$('peer'), names={pass:'已通过',drop:'已丢弃',pending:'待看',edited:'已改标签'}
+let data, rows=[], row, draft, busy=false, rate=1, frameIndex=0, dirty=false, editSeq=0
+function markDirty(){dirty=true;editSeq++}
+function add(parent,tag,text,click){const e=document.createElement(tag);e.textContent=text;if(click)e.onclick=click;$(parent).append(e);return e}
+async function api(path,body){
+  const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const json=await res.json();if(!res.ok)throw Error(json.error);return json
+}
+const media=(kind,id=row.source_id)=>'/media/'+kind+'/'+encodeURIComponent(id)
+function stats(){
+  $('counts').textContent=Object.keys(names).map(k=>names[k]+' '+data.counts[k]).join(' · ')
+  $('status').textContent=data.split+' · '+(data.splits[data.split]==='human_accepted'?'已封包':'未封包')
+  $('sealed').textContent=Object.entries(data.splits).map(([k,s])=>k+' '+(s==='human_accepted'?'已封包':s)).join(' · ')
+  const f=$('filter').value
+  rows=data.queue.filter(x=>f==='all'||x.decision===f||(f==='edited'&&x.edited)||(f==='flags'&&x.timeline.audit_flags.length))
+}
+function sync(){
+  if(peer.hidden||!peer.readyState)return
+  if(Math.abs(peer.currentTime-v.currentTime)>.08)peer.currentTime=v.currentTime
+  peer.playbackRate=v.playbackRate
+  if(v.paused)peer.pause();else if(peer.paused)peer.play().catch(()=>{})
+}
+function tick(t=v.currentTime){
+  if(!row)return
+  const i=row.pts.findLastIndex(x=>x<=t+1e-6)
+  frameIndex=Math.max(i,0)
+  $('clock').textContent=t.toFixed(3)+' s · 帧 '+Math.max(i,0)+' / '+(row.pts.length-1)
+  sync()
+}
+for(const event of ['play','pause','seeked','ratechange','timeupdate'])v.addEventListener(event,()=>tick())
+if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(function frame(_,info){tick(info.mediaTime);v.requestVideoFrameCallback(frame)})
+peer.onloadeddata=sync
+function load(kind,time=0){
+  v.classList.toggle('wide',kind==='sync');v.defaultPlaybackRate=rate;v.src=media(kind);v.playbackRate=rate
+  v.currentTime=time;v.play().catch(()=>{})
+}
+function render(){
+  const s=draft, box=$('fields'), vocab=data.vocab
+  box.replaceChildren();$('events').replaceChildren()
+  const neckTxt={has_necking:'有颈缩',no_visible_necking:'无颈缩',unjudgeable:'颈缩无法判断'}
+  const auxList=[s.has_unclamped===true?'未夹紧':s.has_unclamped==null?'未夹紧待判':'',
+    s.has_explosive_fracture===true?'爆炸性断裂':s.has_explosive_fracture==null?'爆炸待判':'',
+    s.has_delamination===true?'界面分离':s.has_delamination==null?'界面分离待判':'',
+    s.video_anomaly_spans?.length?'视频异常':''].filter(Boolean)
+  $('brief').textContent=[s.material_type,s.source_state,s.authoritative_mode,s.authoritative_site,
+    neckTxt[s.necking_status],auxList.length?auxList.join('/'):'无异常'].filter(Boolean).join(' · ')
+  const heading=text=>add('fields','h3',text)
+  function select(label,key,options,disabled=false,change=value=>s[key]=value){
+    const line=add('fields','label',label), input=document.createElement('select')
+    line.append(input);input.disabled=disabled
+    for(const val of options){
+      const [value,text]=Array.isArray(val)?val:[val,val]
+      input.add(new Option(text,JSON.stringify(value),false,value===s[key]))
+    }
+    input.onchange=()=>{markDirty();change(JSON.parse(input.value));render()}
+  }
+  function moment(label,obj,key,frame=false,end=false){
+    const val=obj[key], t=frame?row.pts[val]:val
+    const line=add('fields','div',label);line.className='line'
+    const out=document.createElement('output');line.append(out)
+    out.textContent=t==null?'—':(frame?'#'+val+' · ':'')+t+' s'
+    function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=()=>{markDirty();fn();render()};line.append(b)}
+    button('取当前帧',()=>{v.pause();obj[key]=frame?frameIndex:row.pts[frameIndex]})
+    if(end)button('片尾',()=>obj[key]=s.duration_sec)
+    button('清空',()=>obj[key]=null)
+    if(t!=null)add('events','button',label+' '+t+' s',()=>{v.pause();v.currentTime=t})
+  }
+  const tri=[[true,'是'],[false,'否'],[null,'无法判断']], empty=[null,'请选择']
+  select('材料类型','material_type',vocab.materials,false,x=>{s.material_type=x;if(x!=='复材')s.has_delamination=false})
+  select('断裂状态','source_state',vocab.source_states,false,x=>{s.source_state=x;if(x==='未断裂')s.has_explosive_fracture=false})
+  const intact=s.source_state==='未断裂', broken=s.source_state==='发生断裂'
+  select('断裂模式','authoritative_mode',[empty,...vocab.fracture_modes],intact)
+  select('断裂位置','authoritative_site',[empty,...vocab.fracture_sites],intact)
+  if(broken){
+    moment('断裂前',s,'fracture_frame_pre',true);moment('断裂后',s,'fracture_frame_post',true)
+  }
+  if(!intact&&(!broken||s.fracture_frame_pre==null&&s.fracture_frame_post==null)){
+    moment('范围下界',s,'fracture_range_lower_sec')
+    if(broken)moment('范围上界',s,'fracture_range_upper_sec')
+  }
+  heading('颈缩与异常')
+  select('颈缩状态','necking_status',[['has_necking','有颈缩'],['no_visible_necking','无可见颈缩'],['unjudgeable','无法判断']])
+  select('颈缩位置','necking_site',[empty,...vocab.fracture_sites],s.necking_status!=='has_necking')
+  if(s.necking_status==='has_necking')moment('颈缩起点',s,'t_necking_start')
+  select('未夹紧','has_unclamped',tri)
+  select('爆炸性断裂','has_explosive_fracture',tri,intact)
+  if(s.has_unclamped)moment('未夹紧起点',s,'unclamped_start_sec')
+  select('界面分离','has_delamination',tri,s.material_type!=='复材')
+  const spans=s.video_anomaly_spans, severe=s.state_unjudgeable_spans||[]
+  s.state_unjudgeable_spans=severe;s.anomaly=!!spans.length
+  select('视频异常','anomaly',tri.slice(0,2),false,x=>{s.video_anomaly_spans=x?[[null,null]]:[];if(!x)s.state_unjudgeable_spans=[]})
+  if(s.has_delamination)moment('界面分离起点',s,'delamination_start_sec')
+  spans.forEach((pair,i)=>{
+    moment('异常 '+(i+1)+' 起',pair,0);moment('异常 '+(i+1)+' 止（不含）',pair,1,false,true)
+    add('fields','button','移除区间 '+(i+1),()=>{markDirty();spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
+  })
+  if(spans.length){
+    add('fields','button','＋ 添加区间',()=>{markDirty();spans.push([null,null]);render()})
+    heading('异常期状态不可判区间（留空表示仍可判断）')
+    severe.forEach((pair,i)=>{
+      moment('不可判 '+(i+1)+' 起',pair,0);moment('不可判 '+(i+1)+' 止（不含）',pair,1,false,true)
+      add('fields','button','移除不可判 '+(i+1),()=>{markDirty();severe.splice(i,1);render()})
+    })
+    add('fields','button','＋ 标为不可判区间',()=>{
+      markDirty()
+      const base=spans[0]&&spans[0][0]!=null&&spans[0][1]!=null?[spans[0][0],spans[0][1]]:[null,null]
+      severe.push(base);render()
+    })
+  }
+}
+const keys=('material_type source_state authoritative_mode authoritative_site fracture_frame_pre fracture_frame_post '+
+  'fracture_range_lower_sec fracture_range_upper_sec necking_status necking_site t_necking_start has_unclamped '+
+  'unclamped_start_sec has_explosive_fracture has_delamination delamination_start_sec video_anomaly_spans state_unjudgeable_spans').split(' ')
+function populate(original){
+  const s=original?row.source_timeline:row.timeline
+  draft=structuredClone(s)
+  $('flags').textContent=s.audit_flags.join(' · ')
+  $('note').value=original?(row.source_csv.标注备注||''):row.note
+  render()
+}
+function show(x){
+  if(busy)return
+  dirty=false;editSeq++;row=x;frameIndex=0;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
+  for(const id of ['events','tools','pairs','fields','flags','brief','clock','pos','decision'])$(id).replaceChildren()
+  $('id').textContent=x?x.source_id:'当前筛选没有条目'
+  $('note').value='';$('reason').value=x?.drop_reason||''
+  for(const b of document.querySelectorAll('aside button,aside input,aside textarea,#play,#prev,#next'))b.disabled=!x
+  if(!x)return
+  $('pos').textContent=(rows.indexOf(x)+1)+' / '+rows.length;$('decision').textContent=names[x.decision]+(x.edited?' · 已改标签':'')
+  populate(false)
+  if(x.member.plot)add('tools','button','查看同步曲线图',()=>{$('chart').src=media('plot');$('plot').showModal()})
+  if(x.member.sync)add('tools','button','切换原片 / 同步双屏视频',()=>load(v.classList.contains('wide')?'video':'sync',v.currentTime))
+  for(const p of x.pairs){
+    const other=p.positive===x.source_id?p.control:p.positive
+    const otherRow=data.queue.find(y=>y.source_id===other)
+    add('pairs','h3',p.group_id+' · '+p.criterion+' · '+(p.positive===other?'正例 ':'对照 ')+other+'（'+names[otherRow.decision]+'）')
+    add('pairs','strong','丢弃将移除此配对。 ')
+    add('pairs','button','展开 / 收起同步对照',()=>{
+      const url=media('video',other);peer.pause();peer.hidden=!peer.hidden&&peer.getAttribute('src')===url
+      if(!peer.hidden){peer.src=url;peer.currentTime=v.currentTime}
+    })
+  }
+  load('video')
+}
+function move(d){if(row)show(rows[(rows.indexOf(row)+d+rows.length)%rows.length])}
+async function decide(decision){
+  if(!row||busy)return
+  if(decision==='drop'&&row.pairs.length&&!confirm('丢弃后，该视频的配对将不再收录。确认丢弃？'))return
+  busy=$('filter').disabled=true;editSeq++
+  const i=rows.indexOf(row), body={session_token:data.session_token,source_id:row.source_id,expected_revision:row.revision,decision,note:$('note').value}
+  if(decision==='pass')body.edits=Object.fromEntries(keys.map(k=>[k,draft[k]??null]))
+  if(decision==='drop')body.drop_reason=$('reason').value
+  try{
+    const result=await api('decision',body)
+    Object.assign(row,result.item);data.counts=result.counts;data.splits=result.splits
+    stats();busy=false
+    show(rows.includes(row)?(decision==='pending'?row:rows[(i+1)%rows.length]):rows[i]||rows[0])
+  }catch(e){alert(e.message)}finally{busy=$('filter').disabled=false}
+}
+for(const label of ['画面穿模/失真','试样不合理','严重渲染错误','其他'])add('tags','button',label,()=>{markDirty();$('reason').value=label})
+$('restore').onclick=e=>{e.preventDefault();markDirty();populate(true)}
+for(const n of [.5,1,2,4])add('rates','button',n+'x',e=>{
+  rate=v.playbackRate=n;for(const b of $('rates').querySelectorAll('button'))b.classList.toggle('on',b===e.target)
+}).classList.toggle('on',n===rate)
+$('loop').onchange=e=>v.loop=e.target.checked
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('play').onclick=()=>v.paused?v.play():v.pause()
+$('pass').onclick=()=>decide('pass');$('drop').onclick=()=>decide('drop');$('reset').onclick=()=>decide('pending')
+$('closePlot').onclick=()=>$('plot').close()
+document.onkeydown=e=>{
+  if(e.repeat||e.altKey||e.metaKey||e.ctrlKey||e.target.matches('input,select,textarea')||document.querySelector('dialog[open]'))return
+  const id={a:'pass',d:'drop',r:'reset',arrowleft:'prev',arrowright:'next',' ':'play'}[e.key.toLowerCase()]
+  if(id){e.preventDefault();$(id).click()}
+}
+$('filter').onchange=()=>{stats();show(rows[0])}
+$('open').onclick=()=>{
+  if(busy)return
+  v.pause();$('summary').textContent=data.output_dir+' · '+data.split+'。'+$('counts').textContent
+  $('error').classList.remove('ok');$('error').textContent='';$('modal').showModal()
+}
+$('cancel').onclick=()=>$('modal').close()
+$('confirm').onclick=async()=>{
+  busy=true;$('confirm').disabled=true;$('error').classList.remove('ok');$('error').textContent='正在校验全部视频、曲线与分区清单…'
+  try{
+    const result=await api('finalize',{session_token:data.session_token,notes:$('notes').value})
+    data.splits[data.split]=result.acceptance.status;stats();$('error').classList.add('ok')
+    const conflict=result.conflicting_pairs?.length?'（其中判据冲突 '+result.conflicting_pairs.join('、')+'）':''
+    $('error').textContent='封包校验通过，包内共 '+result.validation.sources+' 条。保留配对 '+result.kept_pairs+' 组，移除 '+(result.dropped_pairs.join('、')||'无')+conflict
+  }catch(e){$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
+}
+function syncState(keepId,auto=false){
+  const startSeq=editSeq, startId=row?.source_id
+  return api('state').then(d=>{
+    if(auto&&(busy||dirty||editSeq!==startSeq||row?.source_id!==startId))return
+    for(const id of ['filter','refresh','open'])$(id).disabled=false
+    data=d;$('name').textContent=[d.dataset_root,d.output_dir].map(p=>p.split('/').pop()).join(' → ');$('warning').textContent=d.warning
+    stats()
+    const target=(keepId&&rows.find(x=>x.source_id===keepId))||rows.find(x=>x.decision==='pending')||rows[0]
+    dirty=false;show(target)
+  }).catch(e=>{if(!auto)$('warning').textContent=e.message})
+}
+$('fields').onchange=markDirty;$('note').oninput=markDirty;$('reason').oninput=markDirty
+$('refresh').onclick=()=>syncState(row?.source_id,false)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy&&!dirty&&data)syncState(row?.source_id,true)})
+if(window.matchMedia('(max-width:850px)').matches)$('editor').open=false
+syncState()
+</script></html>
