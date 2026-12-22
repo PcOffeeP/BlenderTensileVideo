@@ -654,6 +654,70 @@ def test_auto_note_replaces_machine_note_and_never_duplicates(source):
     assert rows(r.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
 
 
+def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
+    # Case 1: Legacy pass without note edits -> old progress stored source auto note in rec.note and labels.csv.
+    r = session(source, "curves")
+    r.decide("curve", "pass")
+    prog = read(r.path)
+    prog["curve"]["note"] = "原备注"
+    prog["curve"]["edits"] = {}
+    write(r.path, prog)
+    legacy_rows = rows(r.dest / "labels.csv")
+    legacy_rows[0]["标注备注"] = "原备注"
+    (r.dest / "labels.csv").write_bytes(rv.csv_bytes(r.header, ([row[k] for k in r.header] for row in legacy_rows)))
+
+    # Reopen with new version: auto-migrates note & labels.csv, allows immediate finalize and clean re-save.
+    reopened = session(source, "curves")
+    assert reopened.item("curve")["note"] == ""
+    assert reopened.item("curve")["edited"] is False
+    assert reopened.item("curve")["final_note"] == "人工审查通过"
+    assert rows(reopened.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
+    res = rv.finalize_package(reopened)
+    assert res["validation"]["splits"] == {"curves": 1}
+    # Re-pressing A with UI note value ("") does not append source machine note.
+    reopened.decide("curve", "pass", note=reopened.item("curve")["note"])
+    assert reopened.item("curve")["edited"] is False
+    assert rows(reopened.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
+    assert not rows(reopened.state_dir / "curves_label_edits.csv")
+    assert session(source, "curves").item("curve")["note"] == ""
+
+    # Case 2: Legacy pass WITH manual note & label edit -> keeps both across migration and restart.
+    r2 = session(source, "validation")
+    r2.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"}, note="手写说明")
+    r2.decide("vval_b", "pass")
+    prog2 = read(r2.path)
+    prog2["vval_b"]["note"] = "原备注"
+    prog2["vval_b"]["edits"] = {}
+    write(r2.path, prog2)
+    lrows2 = rows(r2.dest / "labels.csv")
+    lrows2[0]["标注备注"] = "手写说明"
+    lrows2[1]["标注备注"] = "原备注"
+    (r2.dest / "labels.csv").write_bytes(rv.csv_bytes(r2.header, ([row[k] for k in r2.header] for row in lrows2)))
+
+    reopened2 = session(source, "validation")
+    assert reopened2.item("vval_a")["note"] == "手写说明"
+    assert reopened2.item("vval_b")["note"] == ""
+    out2 = {row["id"]: row["标注备注"] for row in rows(reopened2.dest / "labels.csv")}
+    assert out2["vval_a"] == "人工审查修改：断裂模式（韧性断裂→脆性断裂）。手写说明"
+    assert out2["vval_b"] == "人工审查通过"
+    rv.finalize_package(reopened2)
+    assert session(source, "validation").item("vval_a")["note"] == "手写说明"
+
+    # Case 3: Externally tampered labels.csv must NOT be overwritten during migration and still fails finalize.
+    r3 = session(source, "test")
+    r3.decide("vtest_a", "pass")
+    r3.decide("vtest_b", "pass")
+    prog3 = read(r3.path)
+    prog3["vtest_a"]["note"] = "原备注"
+    write(r3.path, prog3)
+    (r3.dest / "labels.csv").write_bytes(b"externally tampered")
+    reopened3 = session(source, "test")
+    assert (reopened3.dest / "labels.csv").read_bytes() == b"externally tampered"
+    with pytest.raises(ValueError, match="labels.csv 与审核记录不符"):
+        rv.finalize_package(reopened3)
+
+
+
 
 
 

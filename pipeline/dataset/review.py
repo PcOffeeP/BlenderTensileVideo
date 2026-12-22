@@ -364,17 +364,46 @@ class Review:
                 self.pairs[pair[side]].append(pair)
         self.records, self.passed, self.warning = {}, {}, ""
         old = vd._read(self.path) if self.path.exists() else {}
+        rec_migrated = False
         for sid, rec in old.items():
             if sid in self.members and rec["fingerprint"] == self.fingerprint(sid):
-                self.records[sid] = rec
+                updated = rec
                 if rec["decision"] == "pass":
-                    self.passed[sid] = self.apply(sid, rec["edits"])
+                    edits = rec.get("edits", {})
+                    clean_note = edits.get("note", "").strip() if isinstance(edits, dict) else ""
+                    clean_edits = {k: v for k, v in edits.items() if k != "note"} if isinstance(edits, dict) else edits
+                    if clean_note and isinstance(clean_edits, dict):
+                        clean_edits["note"] = clean_note
+                    if rec.get("note", "") != clean_note or edits != clean_edits:
+                        updated = dict(rec, note=clean_note, edits=clean_edits)
+                        rec_migrated = True
+                    self.passed[sid] = self.apply(sid, updated["edits"])
+                elif rec["decision"] == "pending" and rec.get("note", "") != "":
+                    updated = dict(rec, note="")
+                    rec_migrated = True
+                self.records[sid] = updated
         stale = old.keys() - self.records.keys()
         if stale:
             self.warning = f"源条目已变化或移除，已撤销 {len(stale)} 条旧决定，请重新核查。"
             with transaction() as change:
                 self.sync_media(change, self.passed, clean=True)
                 self.save(change, self.records, self.passed)
+        elif old:
+            out_labels = target(self.dest, "labels.csv")
+            out_bytes = out_labels.read_bytes() if out_labels.is_file() else None
+            new_csv = self.live_files(self.passed)["labels.csv"]
+            legacy_rows = []
+            for i in self.queue:
+                if i in self.passed:
+                    lrow = dict(self.passed[i][1])
+                    old_edits = old[i].get("edits", {}) if isinstance(old[i].get("edits"), dict) else {}
+                    lrow["标注备注"] = old_edits["note"] if "note" in old_edits else self.csv[i].get("标注备注", "")
+                    legacy_rows.append([lrow[k] for k in self.header])
+            legacy_csv = csv_bytes(self.header, legacy_rows)
+            csv_tampered = out_bytes is not None and out_bytes not in (new_csv, legacy_csv)
+            if not csv_tampered and (rec_migrated or (out_bytes == legacy_csv and legacy_csv != new_csv)):
+                with transaction() as change:
+                    self.save(change, self.records, self.passed)
 
     def fingerprint(self, sid):
         return hashlib.sha256(encode([self.members[sid], self.sources[sid], self.csv[sid],
