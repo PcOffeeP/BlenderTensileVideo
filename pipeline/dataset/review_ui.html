@@ -129,19 +129,30 @@ function render(){
   select('爆炸性断裂','has_explosive_fracture',tri,intact)
   if(s.has_unclamped)moment('未夹紧起点',s,'unclamped_start_sec')
   select('界面分离','has_delamination',tri,s.material_type!=='复材')
-  const spans=s.video_anomaly_spans
-  s.anomaly=!!spans.length
-  select('视频异常','anomaly',tri.slice(0,2),false,x=>s.video_anomaly_spans=x?[[null,null]]:[])
+  const spans=s.video_anomaly_spans, severe=s.state_unjudgeable_spans||[]
+  s.state_unjudgeable_spans=severe;s.anomaly=!!spans.length
+  select('视频异常','anomaly',tri.slice(0,2),false,x=>{s.video_anomaly_spans=x?[[null,null]]:[];if(!x)s.state_unjudgeable_spans=[]})
   if(s.has_delamination)moment('界面分离起点',s,'delamination_start_sec')
   spans.forEach((pair,i)=>{
     moment('异常 '+(i+1)+' 起',pair,0);moment('异常 '+(i+1)+' 止（不含）',pair,1,false,true)
-    add('fields','button','移除区间 '+(i+1),()=>{spans.splice(i,1);render()})
+    add('fields','button','移除区间 '+(i+1),()=>{spans.splice(i,1);if(!spans.length)s.state_unjudgeable_spans=[];render()})
   })
-  if(spans.length)add('fields','button','＋ 添加区间',()=>{spans.push([null,null]);render()})
+  if(spans.length){
+    add('fields','button','＋ 添加区间',()=>{spans.push([null,null]);render()})
+    heading('异常期状态不可判区间（留空表示仍可判断）')
+    severe.forEach((pair,i)=>{
+      moment('不可判 '+(i+1)+' 起',pair,0);moment('不可判 '+(i+1)+' 止（不含）',pair,1,false,true)
+      add('fields','button','移除不可判 '+(i+1),()=>{severe.splice(i,1);render()})
+    })
+    add('fields','button','＋ 标为不可判区间',()=>{
+      const base=spans[0]&&spans[0][0]!=null&&spans[0][1]!=null?[spans[0][0],spans[0][1]]:[null,null]
+      severe.push(base);render()
+    })
+  }
 }
 const keys=('material_type source_state authoritative_mode authoritative_site fracture_frame_pre fracture_frame_post '+
   'fracture_range_lower_sec fracture_range_upper_sec necking_status necking_site t_necking_start has_unclamped '+
-  'unclamped_start_sec has_explosive_fracture has_delamination delamination_start_sec video_anomaly_spans').split(' ')
+  'unclamped_start_sec has_explosive_fracture has_delamination delamination_start_sec video_anomaly_spans state_unjudgeable_spans').split(' ')
 function populate(original){
   const s=original?row.source_timeline:row.timeline
   draft=structuredClone(s)
@@ -214,7 +225,8 @@ $('confirm').onclick=async()=>{
   try{
     const result=await api('finalize',{session_token:data.session_token,notes:$('notes').value})
     data.splits[data.split]=result.acceptance.status;stats();$('error').classList.add('ok')
-    $('error').textContent='封包校验通过，包内共 '+result.validation.sources+' 条。保留配对 '+result.kept_pairs+' 组，移除 '+(result.dropped_pairs.join('、')||'无')
+    const conflict=result.conflicting_pairs?.length?'（其中判据冲突 '+result.conflicting_pairs.join('、')+'）':''
+    $('error').textContent='封包校验通过，包内共 '+result.validation.sources+' 条。保留配对 '+result.kept_pairs+' 组，移除 '+(result.dropped_pairs.join('、')||'无')+conflict
   }catch(e){$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
 }
 api('state').then(d=>{

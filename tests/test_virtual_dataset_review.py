@@ -64,8 +64,10 @@ def source(data):
             (base / "events.csv").write_bytes(rv.csv_bytes(["id", "事件"], [[i, "备注,1"] for i in ids]))
             (base / "metadata.jsonl").write_bytes(b"".join(rv.encode({"id": i}) for i in ids))
             header = rv.COLUMNS[::-1]
-            entries = [dict(id=i, video_path="videos/"+i+".mp4", 标注备注="原备注", 现象_开裂="是",
-                            现象_伸长="否", 现象_断后脱夹="无法判断", 清晰度="保留原值") for i in ids]
+            entries = [dict(id=i, video_path="videos/"+i+".mp4", 标注备注="原备注",
+                            现象_开裂="是" if idx == 0 else "否",
+                            现象_伸长="否", 现象_断后脱夹="无法判断", 清晰度="保留原值")
+                       for idx, i in enumerate(ids)]
             (base / "labels.csv").write_bytes(rv.csv_bytes(header, ([e.get(k, "") for k in header] for e in entries)))
         write(base / "manifest.json", doc)
         refresh(data, split)
@@ -421,9 +423,101 @@ def test_browser_numeric_roundtrip_and_audit_cleanup(source):
     assert not r.decide("aug", "pass", edits)["item"]["edited"]
     resumed = session(source)
     rv.finalize_package(resumed)
+    assert resumed.item("aug")["timeline"]["audit_flags"] == ["simulated_fracture_boundary"]
     resumed.decide("aug", "pass", {"video_anomaly_spans": []})
     assert resumed.item("aug")["timeline"]["audit_flags"] == ["simulated_fracture_boundary"]
     rv.finalize_package(session(source))
+
+
+def test_pair_criterion_conflict_excluded_or_rejected(source):
+    extend(source, "validation")
+    pairs_path = source / "validation/pairs.json"
+    pairs = read(pairs_path)
+    pairs[0]["criterion"] = "爆炸性断裂"
+    pairs[1]["criterion"] = "爆炸性断裂"
+    write(pairs_path, pairs)
+    tl_path = source / "validation" / rv.TIMELINE
+    tl = read(tl_path)
+    for s in tl["sources"]:
+        s["has_explosive_fracture"] = s["source_id"] in ("vval_a", "vval_a_new")
+    write(tl_path, tl)
+    refresh(source, "validation")
+
+    r = session(source, "validation")
+    # Turn positive vval_a into negative; only pair g1 is passed -> conflict rejects finalize.
+    r.decide("vval_a", "pass", {"has_explosive_fracture": False})
+    r.decide("vval_b", "pass", {"has_explosive_fracture": False})
+    with pytest.raises(ValueError, match="判据冲突"):
+        rv.finalize_package(r)
+
+    # Also pass valid pair g2 -> g2 kept, conflicting g1 excluded and reported.
+    r.decide("vval_a_new", "pass")
+    r.decide("vval_b_new", "pass")
+    res = rv.finalize_package(r)
+    assert res["kept_pairs"] == 1
+    assert res["conflicting_pairs"] == ["g1"]
+    assert res["dropped_pairs"] == ["g1"]
+    assert [p["group_id"] for p in read(r.dest / "pairs.json")] == ["g2"]
+    assert vd.validate_dataset(r.output_dir) == res["validation"]
+
+
+def test_intact_edit_clears_post_fracture_slip_in_csv_and_audit(source):
+    p = source / "test/labels.csv"
+    header, csv_rows = rv.read_csv(p)
+    for row in csv_rows:
+        if row["id"] == "vtest_a":
+            row["现象_断后脱夹"] = "是"
+    p.write_bytes(rv.csv_bytes(header, ([row[k] for k in header] for row in csv_rows)))
+    refresh(source, "test")
+
+    r = session(source, "test")
+    r.decide("vtest_a", "pass", {"source_state": "未断裂"})
+    r.decide("vtest_b", "pass")
+    out_rows = {row["id"]: row for row in rows(r.dest / "labels.csv")}
+    assert out_rows["vtest_a"]["断裂状态"] == "未断裂"
+    assert out_rows["vtest_a"]["现象_断后脱夹"] == "否"
+    assert out_rows["vtest_a"]["标注状态"] == "已标注"
+    diffs = {(d["id"], d["field"]): (d["old_value"], d["new_value"])
+             for d in rows(r.state_dir / "test_label_edits.csv")}
+    assert diffs[("vtest_a", "现象_断后脱夹")] == ("是", "否")
+
+    resumed = session(source, "test")
+    assert resumed.item("vtest_a")["csv"]["现象_断后脱夹"] == "否"
+    res = rv.finalize_package(resumed)
+    assert vd.validate_dataset(r.output_dir) == res["validation"]
+
+
+def test_severe_unjudgeable_spans_add_from_empty_and_validate(source):
+    tl_path = source / "test" / rv.TIMELINE
+    tl = read(tl_path)
+    for s in tl["sources"]:
+        if s["source_id"] == "vtest_a":
+            s["video_anomaly_spans"] = [[.25, .75]]
+            s["state_unjudgeable_spans"] = []
+            s["t_necking_start"] = None
+            s["necking_status"] = "no_visible_necking"
+            s["necking_site"] = None
+            s["audit_flags"] = ["simulated_fracture_boundary", "visibility_during_anomaly_pending"]
+    write(tl_path, tl)
+    refresh(source, "test")
+
+    r = session(source, "test")
+    # Uncovered severe span rejected.
+    with pytest.raises(ValueError, match="完全覆盖"):
+        r.decide("vtest_a", "pass", {"state_unjudgeable_spans": [[0, .5]]})
+    # Onset inside severe span rejected.
+    with pytest.raises(ValueError, match="无法判断区间"):
+        r.decide("vtest_a", "pass", {"state_unjudgeable_spans": [[.25, .75]], "has_unclamped": True, "unclamped_start_sec": .25})
+    # Add valid severe span from empty -> clears pending flag, persists across resume, passes full validation.
+    r.decide("vtest_a", "pass", {"state_unjudgeable_spans": [[.25, .75]]})
+    r.decide("vtest_b", "pass")
+    s_out = r.item("vtest_a")["timeline"]
+    assert s_out["state_unjudgeable_spans"] == [[.25, .75]]
+    assert "visibility_during_anomaly_pending" not in s_out["audit_flags"]
+    resumed = session(source, "test")
+    assert resumed.item("vtest_a")["timeline"]["state_unjudgeable_spans"] == [[.25, .75]]
+    res = rv.finalize_package(resumed)
+    assert vd.validate_dataset(r.output_dir) == res["validation"]
 
 
 def test_auxiliary_subset_and_real_edit_of_onset(source):

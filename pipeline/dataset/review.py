@@ -34,7 +34,7 @@ BOOLS = ("has_unclamped", "has_delamination", "has_explosive_fracture")
 FRAMES = ("fracture_frame_pre", "fracture_frame_post")
 TIMES = ("fracture_range_lower_sec", "fracture_range_upper_sec", "t_necking_start",
          "unclamped_start_sec", "delamination_start_sec")
-FIELDS = (*CHOICES, *BOOLS, *FRAMES, *TIMES, "video_anomaly_spans")
+FIELDS = (*CHOICES, *BOOLS, *FRAMES, *TIMES, "video_anomaly_spans", "state_unjudgeable_spans")
 MEDIA = {"video": "videos", "curve": "curves", "plot": "plots", "sync": "sync"}
 
 
@@ -61,6 +61,49 @@ def read_csv(path):
     if len(set(header)) != len(header) or any(None in r or None in r.values() for r in rows):
         raise ValueError(f"{path.name} 存在重复列或行列数不匹配")
     return header, rows
+
+
+def _validate_spans(spans, pts, duration, label):
+    if not isinstance(spans, list):
+        raise ValueError(f"{label}必须为列表")
+    for span in spans:
+        if not isinstance(span, list) or len(span) != 2 or not all(map(vd._finite, span)):
+            raise ValueError(f"{label}须由两个有限数值组成")
+        a, b = span
+        if not (0 <= a < b <= duration and a in pts and (b in pts or math.isclose(b, duration, abs_tol=1e-9))):
+            raise ValueError(f"{label}起止须按帧对齐，起点早于终点，终点可取片尾")
+    return sorted(spans)
+
+
+def _spans_covered(inner, outer):
+    for start, stop in inner:
+        cur = start
+        for left, right in sorted(outer):
+            if left <= cur:
+                cur = max(cur, right)
+        if cur < stop:
+            return False
+    return True
+
+
+def pair_matches_criterion(pair, passed):
+    pos_s, pos_row, _ = passed[pair["positive"]]
+    ctl_s, ctl_row, _ = passed[pair["control"]]
+    cr = pair["criterion"]
+    if cr == "爆炸性断裂":
+        return pos_s["has_explosive_fracture"] is True and ctl_s["has_explosive_fracture"] is False
+    if cr == "未夹紧":
+        return pos_s["has_unclamped"] is True and ctl_s["has_unclamped"] is False
+    if cr == "界面分离":
+        return pos_s["has_delamination"] is True and ctl_s["has_delamination"] is False
+    if cr == "视频异常":
+        return bool(pos_s["video_anomaly_spans"]) and not ctl_s["video_anomaly_spans"]
+    if cr == "局部开裂":
+        pa, pb = pos_row.get("现象_开裂", ""), ctl_row.get("现象_开裂", "")
+        if not pa and not pb:
+            return True
+        return pa == "是" and pb == "否"
+    return False
 
 
 def apply_label_edits(source_entry, csv_row, member, pts, edits):
@@ -127,20 +170,18 @@ def apply_label_edits(source_entry, csv_row, member, pts, edits):
             raise ValueError(f"请填写{label}起点")
         if not s[flag]:
             s[key] = None
-    spans, duration = s["video_anomaly_spans"], s["duration_sec"]
-    if not isinstance(spans, list):
-        raise ValueError("视频异常区间必须为列表")
-    for span in spans:
-        if not isinstance(span, list) or len(span) != 2 or not all(map(vd._finite, span)):
-            raise ValueError("视频异常区间须由两个有限数值组成")
-        a, b = span
-        if not (0 <= a < b <= duration and a in pts and (b in pts or math.isclose(b, duration, abs_tol=1e-9))):
-            raise ValueError("视频异常起止须按帧对齐，起点早于终点，终点可取片尾")
-    s["video_anomaly_spans"] = sorted(spans)
-    severe = [[max(a, c), min(b, d)] for a, b in s["state_unjudgeable_spans"]
-              for c, d in sorted(spans) if max(a, c) < min(b, d)]
-    if s["video_anomaly_spans"] == source_entry["video_anomaly_spans"]:
+    duration = s["duration_sec"]
+    spans = _validate_spans(s["video_anomaly_spans"], pts, duration, "视频异常区间")
+    s["video_anomaly_spans"] = spans
+    if "state_unjudgeable_spans" in edits:
+        severe = _validate_spans(s["state_unjudgeable_spans"], pts, duration, "状态无法判断区间")
+        if not _spans_covered(severe, spans):
+            raise ValueError("状态无法判断区间必须被视频异常区间完全覆盖")
+    elif spans == source_entry["video_anomaly_spans"]:
         severe = source_entry["state_unjudgeable_spans"]
+    else:
+        severe = sorted([max(a, c), min(b, d)] for a, b in s["state_unjudgeable_spans"]
+                        for c, d in spans if max(a, c) < min(b, d))
     if any(s.get(k) is not None and a <= s[k] < b for a, b in severe for k in TIMES[2:]):
         raise ValueError("事件起点不能落入状态无法判断区间")
     s.update(state_unjudgeable_spans=severe, qa_status="reviewed", review_version=2,
@@ -148,7 +189,7 @@ def apply_label_edits(source_entry, csv_row, member, pts, edits):
              source_video_anomaly_unknown=False, source_video_anomaly_unlocalized=False,
              video_anomaly_unknown_spans=[], requires_anomaly_span=bool(spans))
     s["audit_flags"] = [f for f in s["audit_flags"] if not (
-        (f == "visibility_during_anomaly_pending" and not spans) or
+        f == "visibility_during_anomaly_pending" or
         (f == "delamination_unknown" and s["has_delamination"] is not None))]
     tri = {True: "是", False: "否", None: "无法判断"}
     neck = dict(has_necking="是", no_visible_necking="否", unjudgeable="无法判断")
@@ -160,11 +201,16 @@ def apply_label_edits(source_entry, csv_row, member, pts, edits):
                断裂时间范围_下界=low, 断裂时间范围_上界=high, 现象_颈缩=neck[s["necking_status"]],
                异常_未夹紧=tri[s["has_unclamped"]], 异常_视频异常=tri[bool(spans)],
                异常_爆炸性断裂=tri[s["has_explosive_fracture"]], 现象_界面分离=tri[s["has_delamination"]])
+    if intact and (row.get("现象_断后脱夹") == "是" or (
+            source_entry["source_state"] != "未断裂" and row.get("现象_断后脱夹") not in ("", "否"))):
+        row["现象_断后脱夹"] = "否"
     for col, key in zip(("断裂模式", "断裂位置", "断裂帧_前", "断裂帧_后", "断裂时间点"),
                         ("authoritative_mode", "authoritative_site", *FRAMES, "t_frac_post")):
         row[col] = "无" if intact else s.get(key)
-    diff = [(k, source_entry.get(k), s.get(k)) for k in (*FIELDS, "is_composite", "t_frac_pre", "t_frac_post",
-            "state_unjudgeable_spans") if source_entry.get(k) != s.get(k)]
+    diff = [(k, source_entry.get(k), s.get(k)) for k in (*FIELDS, "is_composite", "t_frac_pre", "t_frac_post")
+            if source_entry.get(k) != s.get(k)]
+    if "现象_断后脱夹" in csv_row and row.get("现象_断后脱夹", "") != csv_row.get("现象_断后脱夹", ""):
+        diff.append(("现象_断后脱夹", csv_row.get("现象_断后脱夹", ""), row["现象_断后脱夹"]))
     if note != csv_row.get("标注备注", ""):
         diff.append(("note", csv_row.get("标注备注", ""), note))
     return s, row, diff
@@ -440,14 +486,17 @@ def finalize_package(r, notes=""):
         raise ValueError("封包备注必须为文本，且至少要通过一条视频")
     validate(r.root)
     ids = [i for i in r.queue if i in r.passed]
-    kept, dropped = [], []
+    kept, dropped, conflicting = [], [], []
     for pair in r.groups or []:
-        if pair["positive"] in r.passed and pair["control"] in r.passed:
-            kept.append(pair)
-        else:
+        if pair["positive"] not in r.passed or pair["control"] not in r.passed:
             dropped.append(pair["group_id"])
+        elif not pair_matches_criterion(pair, r.passed):
+            conflicting.append(pair["group_id"])
+        else:
+            kept.append(pair)
+    all_dropped = dropped + conflicting
     if r.groups is not None and not kept:
-        raise ValueError("配对残缺，至少需要一组正例和对照均已通过")
+        raise ValueError(f"配对残缺或判据冲突，至少需要一组有效正负配对（冲突 {conflicting}，未全通过 {dropped}）")
     files = r.live_files(r.passed)
     for name, data in files.items():
         path = target(r.dest, name)
@@ -489,7 +538,8 @@ def finalize_package(r, notes=""):
                                       acceptance_status=acceptance["status"], manifest_sha256=vd._sha(manifest))
         change(top_path, encode(top))
         validation = vd.validate_dataset(r.output_dir)
-    return dict(acceptance=acceptance, validation=validation, kept_pairs=len(kept), dropped_pairs=dropped)
+    return dict(acceptance=acceptance, validation=validation, kept_pairs=len(kept),
+                dropped_pairs=all_dropped, conflicting_pairs=conflicting)
 
 
 def byte_ranges(header, size):
