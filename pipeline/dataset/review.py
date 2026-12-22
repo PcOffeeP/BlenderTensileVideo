@@ -368,19 +368,21 @@ class Review:
         for sid, rec in old.items():
             if sid in self.members and rec["fingerprint"] == self.fingerprint(sid):
                 updated = rec
+                is_legacy = rec.get("note_mode") != "auto"
                 if rec["decision"] == "pass":
                     edits = rec.get("edits", {})
                     if isinstance(edits, dict):
-                        self._legacy_notes[sid] = edits["note"] if "note" in edits else self.csv[sid].get("标注备注", "")
+                        if is_legacy:
+                            self._legacy_notes[sid] = edits["note"] if "note" in edits else self.csv[sid].get("标注备注", "")
                         clean_note = edits.get("note", "").strip()
                         clean_edits = {k: v for k, v in edits.items() if k != "note"}
                         if clean_note:
                             clean_edits["note"] = clean_note
-                        if rec.get("note", "") != clean_note or edits != clean_edits:
-                            updated = dict(rec, note=clean_note, edits=clean_edits)
+                        if is_legacy or rec.get("note", "") != clean_note or edits != clean_edits:
+                            updated = dict(rec, note=clean_note, edits=clean_edits, note_mode="auto")
                     self.passed[sid] = self.apply(sid, updated["edits"])
-                elif rec["decision"] == "pending" and rec.get("note", "") != "":
-                    updated = dict(rec, note="")
+                elif rec["decision"] == "pending" and (is_legacy or rec.get("note", "") != ""):
+                    updated = dict(rec, note="", note_mode="auto")
                 self.records[sid] = updated
         stale = old.keys() - self.records.keys()
         if stale:
@@ -527,8 +529,9 @@ class Review:
             note = ""
         else:
             note = (note or "").strip()
-        record = dict(decision=decision, edits=changes, note=note or "", updated_at=now(), revision=current_rev + 1,
-                      drop_reason=drop_reason if decision == "drop" else "", fingerprint=self.fingerprint(sid))
+        record = dict(decision=decision, edits=changes, note=note or "", note_mode="auto", updated_at=now(),
+                      revision=current_rev + 1, drop_reason=drop_reason if decision == "drop" else "",
+                      fingerprint=self.fingerprint(sid))
         records = {**self.records, sid: record}
         with transaction() as change:
             self.sync_media(change, passed, sid=sid)

@@ -661,6 +661,7 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     r.decide("curve", "pass")
     rv.finalize_package(r)
     prog = read(r.path)
+    prog["curve"].pop("note_mode", None)
     prog["curve"]["note"] = "原备注"
     prog["curve"]["edits"] = {}
     write(r.path, prog)
@@ -707,10 +708,11 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     assert not rows(reopened.state_dir / "curves_label_edits.csv")
     assert session(source, "curves").item("curve")["note"] == ""
 
-    # Case 2: Legacy pass WITH manual note & label edit -> keeps both across migration and restart.
+    # Case 2: Real legacy pass (without note_mode) WITH manual note & label edit -> keeps both across migration and restart.
     r2 = session(source, "train")
     r2.decide("aug", "pass", {"authoritative_mode": "脆性断裂"}, note="手写说明")
     prog2 = read(r2.path)
+    prog2["aug"].pop("note_mode", None)
     write(r2.path, prog2)
     lrows2 = rows(r2.dest / "labels.csv")
     lrows2[0]["标注备注"] = "手写说明"
@@ -719,7 +721,24 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     assert reopened2.item("aug")["note"] == "手写说明"
     rv.finalize_package(reopened2)
     assert rows(reopened2.dest / "labels.csv")[0]["标注备注"] == "人工审查修改：断裂模式（韧性断裂→脆性断裂）。手写说明"
+    assert read(reopened2.path)["aug"]["note_mode"] == "auto"
     assert session(source, "train").item("aug")["note"] == "手写说明"
+
+    # Case 2b: After new-format save/migration, reverting CSV note back to source note or empty MUST fail finalize without overwrite.
+    for split_name, sid, revert_note in [("curves", "curve", "原备注"), ("train", "aug", "")]:
+        dest_csv = r.output_dir / split_name / "labels.csv"
+        cur_rows = rows(dest_csv)
+        cur_rows[0]["标注备注"] = revert_note
+        reverted_bytes = rv.csv_bytes(session(source, split_name).header, ([row[k] for k in session(source, split_name).header] for row in cur_rows))
+        dest_csv.write_bytes(reverted_bytes)
+        reopened_new = session(source, split_name)
+        assert not reopened_new._legacy_notes
+        with pytest.raises(ValueError, match="labels.csv 与审核记录不符"):
+            rv.finalize_package(reopened_new)
+        assert dest_csv.read_bytes() == reverted_bytes
+        # Restore valid CSV so subsequent splits validate cleanly.
+        reopened_new.decide(sid, "pass")
+        rv.finalize_package(reopened_new)
 
     # Case 3: Externally tampered timeline_v2.json OR labels.csv must NOT be overwritten on resume and still fails finalize.
     r3 = session(source, "test")
@@ -727,6 +746,7 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     r3.decide("vtest_b", "pass")
     prog3 = read(r3.path)
     for sid in ("vtest_a", "vtest_b"):
+        prog3[sid].pop("note_mode", None)
         prog3[sid]["note"] = "原备注"
         prog3[sid]["edits"] = {}
     write(r3.path, prog3)
