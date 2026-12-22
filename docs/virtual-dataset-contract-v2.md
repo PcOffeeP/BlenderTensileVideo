@@ -38,6 +38,13 @@ python3 -m pipeline.dataset.virtual_dataset validate "virtual-media/新版预览
 - 任一正式签收都要求从干净工作树导出。按真实复核结果更新分区 acceptance、files 摘要、
   顶层分区状态和 manifest_sha256，重新运行 validate。非训练分区始终禁止用于训练。
 
+运行 `python3 -m pipeline.dataset.review "virtual-media/新版预览" --split train` 打开本机审片页。
+train 默认抽 40 条，curves 抽 16 条，可用 `--sample-size 20 --seed 42` 调整或用 `--all` 全审。
+validation、test 始终全审。按 A 通过、D 记问题、R 重置，方向键换片，空格控制播放。
+进度存于 `_work/v2-review/<版本>/<分区>.json`，可用 `--state-file` 指定包外路径。
+追加 `--show-queue` 输出队列与进度 JSON。沿用看片时的抽样参数，加 `--finalize sampled_accepted --notes "复核说明"` 可直接签收。
+全员通过后可用 `--finalize human_accepted`。签收会替换包内相关 JSON 并自检，校验失败自动恢复。
+
 ## 后续接入 pipeline 的四项适配
 
 1. 配方阶段按用途分配独立的来源 ID、机架族与物理签名，保留同分区内的对照关系。

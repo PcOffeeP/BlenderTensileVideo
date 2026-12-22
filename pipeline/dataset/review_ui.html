@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拉伸视频 · 快看签收</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#182e42;font:15px/1.5 system-ui,sans-serif}
+header,.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{padding:14px 3vw;background:white;border-bottom:1px solid #dde4ea}
+main{max-width:1380px;margin:16px auto;padding:0 2vw;display:grid;grid-template-columns:1.35fr 1fr;gap:16px}
+section,aside,dialog{background:white;border:1px solid #dde4ea;border-radius:16px;padding:18px;min-width:0;overflow-wrap:anywhere}
+button,select,input{border:1px solid #cfdae4;background:white;color:inherit;font:inherit;border-radius:8px;padding:7px 11px;max-width:100%}
+button,select{cursor:pointer}button:hover,button.on{background:#e1f2ff;color:#145c98;border-color:#71b7ea}
+b,#status{background:#e5f3f1;color:#006b60;padding:4px 10px;border-radius:6px}#counts{margin-right:auto}
+#stage{display:flex;justify-content:center;background:#101d28;border-radius:10px;overflow:hidden}
+video{height:min(54vh,670px);aspect-ratio:3/4;min-width:0;object-fit:contain}video.wide{width:100%}
+h2{margin:0;font-size:19px}h3{font-size:15px;color:#597085;margin:16px 0 8px}.bar{margin:10px 0}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0}dt{color:#5e7285}dd{margin:0;font-weight:600}
+#flags,#warning,#error{background:#fff3dc;color:#934000;padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}#error.ok{background:#e5f3f1;color:#006b60}
+:empty:is(#flags,#warning,#error,#pairs,#events,#tools){display:none}#note,#notes,img{width:100%}
+#actions button{flex:1;font-size:17px;padding:11px}.primary,#pass{background:#086c63;color:white}#issue{background:#b84927;color:white}
+dialog{width:min(92vw,550px);color:inherit}dialog::backdrop{background:#10293d66}#clock{font-variant-numeric:tabular-nums}
+@media(max-width:850px){main{grid-template-columns:1fr}video{height:45vh}}
+</style>
+<header><strong id="name">快看签收</strong><span id="status"></span><span id="counts"></span>
+<select disabled id="filter" aria-label="筛选"><option value="all">全部</option><option value="pending">待看</option><option value="issue">有问题</option><option value="flags">含待核查标记</option></select>
+<button disabled id="download">导出问题清单</button><button disabled class="primary" id="open">签收升级</button></header>
+<div id="warning" role="status"></div>
+<main><section>
+<div id="stage"><video id="v" controls muted loop playsinline></video><video id="peer" hidden muted playsinline></video></div>
+<div class="bar" id="rates"><label><input type="checkbox" id="loop" checked>循环</label><span id="clock"></span></div>
+<div class="bar" id="events"></div><div class="bar" id="tools"></div><div id="pairs"></div>
+</section><aside>
+<div class="bar"><h2 id="id"></h2><b id="decision"></b></div>
+<div class="bar"><button id="prev">← 上一条</button><span id="pos"></span><button id="next">下一条 →</button><button id="play">播放 / 暂停 Space</button></div>
+<h3>同期标签</h3><dl id="labels"></dl><div id="flags"></div>
+<h3>问题标签 · 可多选</h3><div id="tags" class="bar"></div>
+<input id="note" placeholder="可选备注，点击下方按钮保存" aria-label="单条备注">
+<div id="actions" class="bar"><button id="pass">通过 A</button><button id="issue">有问题 D</button><button id="reset">重置 R</button></div>
+</aside></main>
+<dialog id="modal"><h2>签收升级</h2><p id="summary"></p><div class="bar"><select id="target" aria-label="签收档位"></select></div>
+<input id="notes" placeholder="签收备注（可选）"><p id="error" role="alert"></p><div class="bar"><button id="cancel">关闭</button><button class="primary" id="confirm">确认签收</button></div></dialog>
+<dialog id="plot"><button id="closePlot">关闭曲线图</button><img id="chart" alt="同步曲线图"></dialog>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), peer=$('peer'), names={pass:'已通过',issue:'有问题',pending:'待看'}
+let data, rows=[], row, busy=false, rate=1
+function add(parent,tag,text,click){const e=document.createElement(tag);e.textContent=text;if(click)e.onclick=click;$(parent).append(e);return e}
+async function api(path,body){
+  const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const json=await res.json();if(!res.ok)throw Error(json.error);return json
+}
+const media=(kind,id=row.source_id)=>'/media/'+kind+'/'+encodeURIComponent(id)
+function stats(){
+  const q=data.queue, n=k=>q.filter(x=>x.decision===k).length
+  $('counts').textContent=Object.keys(names).map(k=>names[k]+' '+n(k)).join(' · ')
+  $('status').textContent=data.acceptance.status
+  const f=$('filter').value
+  rows=q.filter(x=>f==='all'||x.decision===f||(f==='flags'&&x.timeline.audit_flags.some(a=>a!=='simulated_fracture_boundary')))
+}
+function sync(){
+  if(peer.hidden||!peer.readyState)return
+  if(Math.abs(peer.currentTime-v.currentTime)>.08)peer.currentTime=v.currentTime
+  peer.playbackRate=v.playbackRate
+  if(v.paused)peer.pause();else if(peer.paused)peer.play().catch(()=>{})
+}
+function tick(t=v.currentTime){
+  if(!row)return
+  const i=row.pts.findLastIndex(x=>x<=t+1e-6)
+  $('clock').textContent=t.toFixed(3)+' s · 帧 '+Math.max(i,0)+' / '+(row.pts.length-1)
+  sync()
+}
+for(const event of ['play','pause','seeked','ratechange','timeupdate'])v.addEventListener(event,()=>tick())
+if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(function frame(_,info){tick(info.mediaTime);v.requestVideoFrameCallback(frame)})
+peer.onloadeddata=sync
+function load(kind,time=0){
+  v.classList.toggle('wide',kind==='sync');v.defaultPlaybackRate=rate;v.src=media(kind);v.playbackRate=rate
+  v.currentTime=time;v.play().catch(()=>{})
+}
+function show(x){
+  if(busy)return
+  row=x;peer.pause();peer.hidden=true;v.pause();v.removeAttribute('src');v.load()
+  for(const id of ['events','tools','pairs','labels','flags','clock','pos','decision'])$(id).replaceChildren()
+  $('id').textContent=x?x.source_id:'当前筛选没有条目'
+  $('note').value=x?.note||''
+  for(const b of $('tags').children)b.classList.toggle('on',!!x?.tags?.includes(b.textContent))
+  for(const b of document.querySelectorAll('aside button,aside input'))b.disabled=!x
+  if(!x)return
+  $('pos').textContent=(rows.indexOf(x)+1)+' / '+rows.length;$('decision').textContent=names[x.decision]
+  const s=x.timeline, anomaly=s.video_anomaly_spans.length?true:s.source_video_anomaly_unknown||s.source_video_anomaly_unlocalized||s.video_anomaly_unknown_spans?.length||s.requires_anomaly_span?null:false
+  const neck={has_necking:'有颈缩',no_visible_necking:'无可见颈缩',unjudgeable:'无法判断'}
+  for(const [k,val] of Object.entries({材料:s.material_type,断裂:s.source_state,断裂模式:s.authoritative_mode,断裂部位:s.authoritative_site,颈缩:neck[s.necking_status],颈缩部位:s.necking_site})){
+    add('labels','dt',k);add('labels','dd',val??'—')
+  }
+  for(const [k,val] of Object.entries({视频异常:anomaly,界面分离:s.has_delamination,未夹紧:s.has_unclamped,爆炸性断裂:s.has_explosive_fracture})){
+    add('labels','dt',k);add('labels','dd',val==null?'待核查':val?'有':'无')
+  }
+  $('flags').textContent=s.audit_flags.join('\n')
+  const jump=(label,t,end)=>{if(t!=null)add('events','button',label+' '+t+(end==null?'':'–'+end)+' s',()=>{v.pause();v.currentTime=t})}
+  jump('断裂前',s.t_frac_pre);jump('断裂后',s.t_frac_post);jump('断裂范围',s.fracture_range_lower_sec,s.fracture_range_upper_sec)
+  jump('颈缩起点',s.t_necking_start);jump('未夹紧起点',s.unclamped_start_sec);jump('界面分离',s.delamination_start_sec)
+  for(const [a,b] of s.video_anomaly_spans)jump('视频异常',a,b)
+  if(x.member.plot)add('tools','button','查看同步曲线图',()=>{$('chart').src=media('plot');$('plot').showModal()})
+  if(x.member.sync)add('tools','button','切换原片 / 同步双屏视频',()=>load(v.classList.contains('wide')?'video':'sync',v.currentTime))
+  for(const p of x.pairs){
+    const other=p.positive===x.source_id?p.control:p.positive
+    add('pairs','h3',p.criterion+' · 正例 '+p.positive+' / 对照 '+p.control)
+    add('pairs','button','展开 / 收起同步对照',()=>{
+      const url=media('video',other);peer.pause();peer.hidden=!peer.hidden&&peer.getAttribute('src')===url
+      if(!peer.hidden){peer.src=url;peer.currentTime=v.currentTime}
+    })
+  }
+  load('video')
+}
+function move(d){if(row)show(rows[(rows.indexOf(row)+d+rows.length)%rows.length])}
+async function decide(decision){
+  if(!row||busy)return
+  busy=$('filter').disabled=true
+  const i=rows.indexOf(row), tags=[...document.querySelectorAll('#tags .on')].map(b=>b.textContent)
+  try{
+    Object.assign(row,await api('decision',{source_id:row.source_id,decision,tags:decision==='issue'?tags:[],note:decision==='pending'?'':$('note').value}))
+    stats();busy=false
+    show(rows.includes(row)?(decision==='pending'?row:rows[(i+1)%rows.length]):rows[i]||rows[0])
+  }catch(e){alert(e.message)}finally{busy=$('filter').disabled=false}
+}
+for(const label of ['画面穿模/失真','断裂时刻不准','标签不符','异常/遮挡待定','未夹紧/界面分离不准'])add('tags','button',label,e=>e.target.classList.toggle('on'))
+for(const n of [.5,1,2,4])add('rates','button',n+'x',e=>{
+  rate=v.playbackRate=n;for(const b of $('rates').querySelectorAll('button'))b.classList.toggle('on',b===e.target)
+}).classList.toggle('on',n===rate)
+$('loop').onchange=e=>v.loop=e.target.checked
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('play').onclick=()=>v.paused?v.play():v.pause()
+$('pass').onclick=()=>decide('pass');$('issue').onclick=()=>decide('issue');$('reset').onclick=()=>decide('pending')
+$('closePlot').onclick=()=>$('plot').close()
+document.onkeydown=e=>{
+  if(e.repeat||e.altKey||e.metaKey||e.ctrlKey||e.target.matches('input,select,textarea')||document.querySelector('dialog[open]'))return
+  const id={a:'pass',d:'issue',r:'reset',arrowleft:'prev',arrowright:'next',' ':'play'}[e.key.toLowerCase()]
+  if(id){e.preventDefault();$(id).click()}
+}
+$('filter').onchange=()=>{stats();show(rows[0])}
+$('download').onclick=()=>{
+  const issues=data.queue.filter(x=>x.decision==='issue').map(({source_id,tags,note})=>({source_id,tags,note}))
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(issues,null,2)],{type:'application/json'}))
+  a.download=data.dataset_version+'-'+data.split+'-issues.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+$('open').onclick=()=>{
+  if(busy)return
+  v.pause();$('summary').textContent='队列已审 '+data.queue.filter(x=>x.decision!=='pending').length+' / '+data.queue.length+'，分区共 '+data.total+' 条。'+$('counts').textContent
+  $('error').classList.remove('ok');$('error').textContent='';$('modal').showModal()
+}
+$('cancel').onclick=()=>$('modal').close()
+$('confirm').onclick=async()=>{
+  busy=true;$('confirm').disabled=true
+  try{
+    const result=await api('finalize',{target_status:$('target').value,notes:$('notes').value})
+    data.acceptance=result.acceptance;stats();$('error').classList.add('ok');$('error').textContent='签收成功，校验通过。'+result.acceptance.status
+  }catch(e){$('error').classList.remove('ok');$('error').textContent=e.message}finally{busy=false;$('confirm').disabled=false}
+}
+api('state').then(d=>{
+  for(const id of ['filter','download','open'])$(id).disabled=false
+  data=d;$('name').textContent=d.dataset_version+' / '+d.split;$('warning').textContent=d.warning
+  if(['train','curves'].includes(d.split))add('target','option','sampled_accepted')
+  add('target','option','human_accepted');stats();show(rows.find(x=>x.decision==='pending')||rows[0])
+}).catch(e=>$('warning').textContent=e.message)
+</script></html>
