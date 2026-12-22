@@ -655,9 +655,11 @@ def test_auto_note_replaces_machine_note_and_never_duplicates(source):
 
 
 def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
-    # Case 1: Legacy pass without note edits -> old progress stored source auto note in rec.note and labels.csv.
+    # Case 1: Legacy sealed split -> read-only --show-status must NOT invalidate it, other splits can finalize,
+    # and re-finalizing migrates labels.csv + progress + manifest atomically.
     r = session(source, "curves")
     r.decide("curve", "pass")
+    rv.finalize_package(r)
     prog = read(r.path)
     prog["curve"]["note"] = "原备注"
     prog["curve"]["edits"] = {}
@@ -665,15 +667,39 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     legacy_rows = rows(r.dest / "labels.csv")
     legacy_rows[0]["标注备注"] = "原备注"
     (r.dest / "labels.csv").write_bytes(rv.csv_bytes(r.header, ([row[k] for k in r.header] for row in legacy_rows)))
+    # Re-seal manifest with legacy labels.csv digest to mirror a real 211ba97 sealed package.
+    mdoc = read(r.dest / "manifest.json")
+    mdoc["files"]["labels.csv"] = sha(r.dest / "labels.csv")
+    write(r.dest / "manifest.json", mdoc)
+    top = read(r.output_dir / rv.TOP)
+    top["splits"]["curves"]["manifest_sha256"] = sha(r.dest / "manifest.json")
+    write(r.output_dir / rv.TOP, top)
+    vd.validate_dataset(r.output_dir)
+    before_sealed = snapshot(r.output_dir)
 
-    # Reopen with new version: auto-migrates note & labels.csv, allows immediate finalize and clean re-save.
+    # Read-only status query must not mutate the sealed package or invalidate validation.
+    cmd = [sys.executable, "-m", "pipeline.dataset.review", str(source), "--split", "curves",
+           "--state-dir", str(r.state_dir), "--output-dir", str(r.output_dir), "--show-status"]
+    st = json.loads(subprocess.check_output(cmd))
+    assert st["splits"]["curves"] == "human_accepted"
+    assert snapshot(r.output_dir) == before_sealed
+    vd.validate_dataset(r.output_dir)
+
+    # Another split (validation) can still be reviewed and finalized cleanly alongside the legacy sealed curves split.
+    rv_val = session(source, "validation")
+    rv_val.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"}, note="手写说明")
+    rv_val.decide("vval_b", "pass")
+    assert rv.finalize_package(rv_val)["validation"]["splits"] == {"validation": 2, "curves": 1}
+
+    # Reopen legacy curves split: in-memory note is clean "", direct finalize upgrades CSV + manifest + progress cleanly.
     reopened = session(source, "curves")
     assert reopened.item("curve")["note"] == ""
     assert reopened.item("curve")["edited"] is False
     assert reopened.item("curve")["final_note"] == "人工审查通过"
-    assert rows(reopened.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
     res = rv.finalize_package(reopened)
-    assert res["validation"]["splits"] == {"curves": 1}
+    assert res["validation"]["splits"] == {"validation": 2, "curves": 1}
+    assert rows(reopened.dest / "labels.csv")[0]["标注备注"] == "人工审查通过"
+    assert read(reopened.path)["curve"]["note"] == ""
     # Re-pressing A with UI note value ("") does not append source machine note.
     reopened.decide("curve", "pass", note=reopened.item("curve")["note"])
     assert reopened.item("curve")["edited"] is False
@@ -682,39 +708,50 @@ def test_legacy_progress_migration_preserves_edits_and_tamper_guard(source):
     assert session(source, "curves").item("curve")["note"] == ""
 
     # Case 2: Legacy pass WITH manual note & label edit -> keeps both across migration and restart.
-    r2 = session(source, "validation")
-    r2.decide("vval_a", "pass", {"authoritative_mode": "脆性断裂"}, note="手写说明")
-    r2.decide("vval_b", "pass")
+    r2 = session(source, "train")
+    r2.decide("aug", "pass", {"authoritative_mode": "脆性断裂"}, note="手写说明")
     prog2 = read(r2.path)
-    prog2["vval_b"]["note"] = "原备注"
-    prog2["vval_b"]["edits"] = {}
     write(r2.path, prog2)
     lrows2 = rows(r2.dest / "labels.csv")
     lrows2[0]["标注备注"] = "手写说明"
-    lrows2[1]["标注备注"] = "原备注"
     (r2.dest / "labels.csv").write_bytes(rv.csv_bytes(r2.header, ([row[k] for k in r2.header] for row in lrows2)))
-
-    reopened2 = session(source, "validation")
-    assert reopened2.item("vval_a")["note"] == "手写说明"
-    assert reopened2.item("vval_b")["note"] == ""
-    out2 = {row["id"]: row["标注备注"] for row in rows(reopened2.dest / "labels.csv")}
-    assert out2["vval_a"] == "人工审查修改：断裂模式（韧性断裂→脆性断裂）。手写说明"
-    assert out2["vval_b"] == "人工审查通过"
+    reopened2 = session(source, "train")
+    assert reopened2.item("aug")["note"] == "手写说明"
     rv.finalize_package(reopened2)
-    assert session(source, "validation").item("vval_a")["note"] == "手写说明"
+    assert rows(reopened2.dest / "labels.csv")[0]["标注备注"] == "人工审查修改：断裂模式（韧性断裂→脆性断裂）。手写说明"
+    assert session(source, "train").item("aug")["note"] == "手写说明"
 
-    # Case 3: Externally tampered labels.csv must NOT be overwritten during migration and still fails finalize.
+    # Case 3: Externally tampered timeline_v2.json OR labels.csv must NOT be overwritten on resume and still fails finalize.
     r3 = session(source, "test")
     r3.decide("vtest_a", "pass")
     r3.decide("vtest_b", "pass")
     prog3 = read(r3.path)
-    prog3["vtest_a"]["note"] = "原备注"
+    for sid in ("vtest_a", "vtest_b"):
+        prog3[sid]["note"] = "原备注"
+        prog3[sid]["edits"] = {}
     write(r3.path, prog3)
-    (r3.dest / "labels.csv").write_bytes(b"externally tampered")
+    lrows3 = rows(r3.dest / "labels.csv")
+    for row in lrows3:
+        row["标注备注"] = "原备注"
+    (r3.dest / "labels.csv").write_bytes(rv.csv_bytes(r3.header, ([row[k] for k in r3.header] for row in lrows3)))
+    tl_path = r3.dest / rv.TIMELINE
+    tampered_tl = read(tl_path)
+    tampered_tl["sources"][0].update(has_unclamped=True, unclamped_start_sec=0.0)
+    write(tl_path, tampered_tl)
+    tampered_tl_bytes = tl_path.read_bytes()
+
     reopened3 = session(source, "test")
-    assert (reopened3.dest / "labels.csv").read_bytes() == b"externally tampered"
-    with pytest.raises(ValueError, match="labels.csv 与审核记录不符"):
+    assert tl_path.read_bytes() == tampered_tl_bytes
+    with pytest.raises(ValueError, match="timeline_v2.json 与审核记录不符"):
         rv.finalize_package(reopened3)
+    assert tl_path.read_bytes() == tampered_tl_bytes
+
+    # Also verify tampered labels.csv is rejected without overwrite.
+    (r3.dest / "labels.csv").write_bytes(b"externally tampered")
+    reopened4 = session(source, "test")
+    assert (reopened4.dest / "labels.csv").read_bytes() == b"externally tampered"
+    with pytest.raises(ValueError, match="labels.csv 与审核记录不符"):
+        rv.finalize_package(reopened4)
 
 
 

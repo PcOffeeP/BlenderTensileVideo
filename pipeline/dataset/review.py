@@ -363,24 +363,24 @@ class Review:
             for side in ("positive", "control"):
                 self.pairs[pair[side]].append(pair)
         self.records, self.passed, self.warning = {}, {}, ""
+        self._legacy_notes = {}
         old = vd._read(self.path) if self.path.exists() else {}
-        rec_migrated = False
         for sid, rec in old.items():
             if sid in self.members and rec["fingerprint"] == self.fingerprint(sid):
                 updated = rec
                 if rec["decision"] == "pass":
                     edits = rec.get("edits", {})
-                    clean_note = edits.get("note", "").strip() if isinstance(edits, dict) else ""
-                    clean_edits = {k: v for k, v in edits.items() if k != "note"} if isinstance(edits, dict) else edits
-                    if clean_note and isinstance(clean_edits, dict):
-                        clean_edits["note"] = clean_note
-                    if rec.get("note", "") != clean_note or edits != clean_edits:
-                        updated = dict(rec, note=clean_note, edits=clean_edits)
-                        rec_migrated = True
+                    if isinstance(edits, dict):
+                        self._legacy_notes[sid] = edits["note"] if "note" in edits else self.csv[sid].get("标注备注", "")
+                        clean_note = edits.get("note", "").strip()
+                        clean_edits = {k: v for k, v in edits.items() if k != "note"}
+                        if clean_note:
+                            clean_edits["note"] = clean_note
+                        if rec.get("note", "") != clean_note or edits != clean_edits:
+                            updated = dict(rec, note=clean_note, edits=clean_edits)
                     self.passed[sid] = self.apply(sid, updated["edits"])
                 elif rec["decision"] == "pending" and rec.get("note", "") != "":
                     updated = dict(rec, note="")
-                    rec_migrated = True
                 self.records[sid] = updated
         stale = old.keys() - self.records.keys()
         if stale:
@@ -388,22 +388,6 @@ class Review:
             with transaction() as change:
                 self.sync_media(change, self.passed, clean=True)
                 self.save(change, self.records, self.passed)
-        elif old:
-            out_labels = target(self.dest, "labels.csv")
-            out_bytes = out_labels.read_bytes() if out_labels.is_file() else None
-            new_csv = self.live_files(self.passed)["labels.csv"]
-            legacy_rows = []
-            for i in self.queue:
-                if i in self.passed:
-                    lrow = dict(self.passed[i][1])
-                    old_edits = old[i].get("edits", {}) if isinstance(old[i].get("edits"), dict) else {}
-                    lrow["标注备注"] = old_edits["note"] if "note" in old_edits else self.csv[i].get("标注备注", "")
-                    legacy_rows.append([lrow[k] for k in self.header])
-            legacy_csv = csv_bytes(self.header, legacy_rows)
-            csv_tampered = out_bytes is not None and out_bytes not in (new_csv, legacy_csv)
-            if not csv_tampered and (rec_migrated or (out_bytes == legacy_csv and legacy_csv != new_csv)):
-                with transaction() as change:
-                    self.save(change, self.records, self.passed)
 
     def fingerprint(self, sid):
         return hashlib.sha256(encode([self.members[sid], self.sources[sid], self.csv[sid],
@@ -468,14 +452,24 @@ class Review:
                     if path.is_file() and rel not in keep:
                         change(target(self.dest, rel))
 
+    def legacy_csv_bytes(self):
+        if not self._legacy_notes:
+            return None
+        legacy_rows = []
+        for i in self.queue:
+            if i in self.passed:
+                lrow = dict(self.passed[i][1])
+                if i in self._legacy_notes:
+                    lrow["标注备注"] = self._legacy_notes[i]
+                legacy_rows.append([lrow[k] for k in self.header])
+        return csv_bytes(self.header, legacy_rows)
+
     def live_files(self, passed):
         rows = [passed[i] for i in self.queue if i in passed]
         return {"labels.csv": csv_bytes(self.header, ([row[k] for k in self.header] for _, row, _ in rows)),
                 TIMELINE: encode(dict(self.timeline, qa_status="reviewed", sources=[s for s, _, _ in rows]))}
 
-    def save(self, change, records, passed):
-        for name, data in self.live_files(passed).items():
-            change(target(self.dest, name), data)
+    def save_ledger(self, change, records, passed):
         rejected, edits = [], []
         for i in self.queue:
             if i not in records:
@@ -491,6 +485,11 @@ class Review:
         change(target(self.state_dir, self.split + "_label_edits.csv"), csv_bytes(
             "id field old_value new_value updated_at".split(), edits))
         change(target(self.state_dir, self.path.name), encode(records))
+
+    def save(self, change, records, passed):
+        for name, data in self.live_files(passed).items():
+            change(target(self.dest, name), data)
+        self.save_ledger(change, records, passed)
 
     def decide(self, source_id, decision, edits=None, drop_reason="", note=None, expected_revision=None):
         sid = source_id
@@ -536,6 +535,7 @@ class Review:
             self.save(change, records, passed)
             statuses = self.statuses()
         self.records, self.passed = records, passed
+        self._legacy_notes.clear()
         return dict(item=self.item(sid), counts=self.counts(), splits=statuses)
 
 
@@ -582,10 +582,13 @@ def finalize_package(r, notes=""):
     if r.groups is not None and not kept:
         raise ValueError(f"配对残缺或判据冲突，至少需要一组有效正负配对（冲突 {conflicting}，未全通过 {dropped}）")
     files = r.live_files(r.passed)
+    legacy_csv = r.legacy_csv_bytes()
     for name, data in files.items():
         path = target(r.dest, name)
-        if path.exists() and path.read_bytes() != data:
-            raise ValueError(f"{name} 与审核记录不符，请核对输出文件和台账")
+        if path.exists():
+            actual = path.read_bytes()
+            if actual != data and not (name == "labels.csv" and legacy_csv is not None and actual == legacy_csv):
+                raise ValueError(f"{name} 与审核记录不符，请核对输出文件和台账")
     files["timestamps.jsonl.gz"] = gzip.compress(b"".join(encode(r.times[i]) for i in ids), mtime=0)
     if r.groups is not None:
         files["pairs.json"] = encode(kept)
@@ -614,6 +617,8 @@ def finalize_package(r, notes=""):
         r.sync_media(change, r.passed, clean=True)
         for name, data in files.items():
             change(target(r.dest, name), data)
+        if r._legacy_notes:
+            r.save_ledger(change, r.records, r.passed)
         hashes = {name: vd._sha(r.dest / name) for name in files}
         doc = dict(r.doc, dataset_version=version, sources=len(ids), members=members, acceptance=acceptance, files=hashes)
         manifest = target(r.dest, "manifest.json")
@@ -622,6 +627,7 @@ def finalize_package(r, notes=""):
                                       acceptance_status=acceptance["status"], manifest_sha256=vd._sha(manifest))
         change(top_path, encode(top))
         validation = vd.validate_dataset(r.output_dir)
+    r._legacy_notes.clear()
     return dict(acceptance=acceptance, validation=validation, kept_pairs=len(kept),
                 dropped_pairs=all_dropped, conflicting_pairs=conflicting)
 
