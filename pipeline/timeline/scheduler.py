@@ -24,6 +24,9 @@ from pipeline.spec.definitions import SampleSpec
 from pipeline.spec.geometry import effective_free_length_mm, measure_elastic_elongations, smoothstep
 from pipeline.spec.validator import ValidationError, validate_sample
 
+# Visual pacing for the sudden slip pilot, not a calibrated actuator speed.
+SUDDEN_JAW_SPEED_LIMIT_MM_S = 12.0
+
 CSV_COLUMNS: tuple[str, ...] = (
     "frame_idx",
     "time_sec",
@@ -303,6 +306,90 @@ def _schedule_field_3d(
     return rows, npz_payload, extra_summary
 
 
+def _release_steps(
+    phys: PhysicalTrajectory, total: int, onset: int, coast: int, coast_mm: float, fps: int
+) -> tuple[np.ndarray, int, int]:
+    """Retiming after onset only. Every channel uses the same solved step."""
+    first = phys.first_event_idx
+    crest = phys.summary["release_crest_step_idx"]
+    loss = phys.summary["unload_step_idx"]
+    clear = phys.summary["pullout_step_idx"]
+    sudden = phys.summary["slip_mode"] == "sudden_release"
+    # Resolve the tip recoil separately from travel of the now unloaded jaw.
+    tip = phys.field_arrays["step_tip_mm"]
+    settled = tip[clear]
+    if first is None or not first < crest < loss < clear or tip[loss] <= settled:
+        raise ValidationError("Expected solved slip, loaded crest, unloading and tip recoil before exit")
+    half = loss + int(np.flatnonzero(tip[loss:clear+1] <= (tip[loss] + settled) / 2)[0])
+    if sudden:
+        # Only the load drops abruptly. Advance along the solved displacement
+        # axis to first clearance, then brake to rest over the requested coast.
+        x = phys.disps_mm
+        if not loss < half < clear or x[clear] + coast_mm > x[-1]:
+            raise ValidationError("Insufficient solved travel for sudden release and braking")
+        # Reserve enough samples for pre-peak micro-slip, retaining the
+        # one-frame load drop even when the peak is farther from onset.
+        jaw = phys.field_arrays["step_jaw_disp_mm"]
+        step_limit = SUDDEN_JAW_SPEED_LIMIT_MM_S / fps
+        rise = max(1, math.ceil((jaw[crest] - jaw[first]) / step_limit))
+        if rise > 3 or 2 * coast_mm / coast > step_limit:
+            raise ValidationError("Excessive sudden-release jaw speed for this timing")
+        unload = onset + rise + 1
+        # Constant deceleration: entry speed = twice the mean braking speed.
+        run = max(1, round((x[clear] - x[half]) * coast / (2 * coast_mm)))
+        exit_frame = unload + 1 + run
+        end = exit_frame + coast
+        if end >= total - 1:
+            raise ValidationError("Insufficient frames for sudden release, withdrawal and braking")
+        steps = np.empty(total)
+        steps[:onset] = 0  # Pre-slip samples are scheduled independently.
+        steps[onset:unload] = np.linspace(first, crest, rise + 1)
+        steps[unload] = loss
+        t = np.arange(1, coast + 1) / coast
+        positions = np.concatenate((
+            np.linspace(x[half], x[clear], run + 1),
+            x[clear] + coast_mm * t * (2 - t),
+        ))
+        steps[unload + 1:end + 1] = np.interp(positions, x[loss:], np.arange(loss, phys.num_steps))
+        steps[end + 1:] = steps[end]
+        return steps, unload, end
+
+    unload = onset + round(0.74 * (total - onset))
+    # Select the first visible exit by the configured remaining travel.
+    # Interpolate the solved displacement axis instead of assuming constant speed.
+    target = phys.disps_mm[-1] - coast_mm
+    if not phys.disps_mm[clear] < target < phys.disps_mm[-1]:
+        raise ValidationError("Release coasting must start after geometric exit")
+    exit_step = float(np.interp(target, phys.disps_mm, np.arange(phys.num_steps)))
+    frames = [onset, unload - 1, unload, unload + 1, unload + 2, unload + 3, unload + 3 + coast]
+    steps = [first, crest, loss, half, (half + clear) // 2, exit_step, phys.num_steps - 1]
+    if frames[-1] >= total - 1 or min(np.diff(frames)) < 1 or min(np.diff(steps)) <= 0:
+        raise ValidationError("Insufficient frames or physical steps for slip release")
+    return np.interp(np.arange(total), frames, steps), unload, frames[-1]
+
+
+def _recoil_steps(phys: PhysicalTrajectory, total: int, onset: int, coast: int):
+    """Sample in solver order, including recovery at constant jaw displacement."""
+    first = phys.first_event_idx
+    trigger = phys.summary["release_trigger_step_idx"]
+    loss = phys.summary["unload_step_idx"]
+    clear = phys.summary["pullout_step_idx"]
+    jaw = phys.field_arrays["step_jaw_disp_mm"]
+    stop = int(np.flatnonzero(jaw >= jaw[-1] - 1e-5)[0])
+    tip = phys.field_arrays["step_tip_mm"]
+    trough = clear + int(np.argmin(tip[clear:]))
+    # Reserve the last third for the snap and the unloaded hold.
+    release = round(total * 2 / 3)
+    end = release + coast + 3
+    if (first is None or not first < trigger < loss < clear < stop < trough < phys.num_steps - 1
+            or not onset < release or end >= total - 1 or coast != 3):
+        raise ValidationError("Invalid recoil timing or insufficient recovery samples")
+    steps = np.interp(np.arange(total),
+                      [onset, release, release + 1, release + 2, release + coast, end - 2, end],
+                      [first, trigger, loss, max(clear, (loss + stop) / 2), stop, trough, phys.num_steps - 1])
+    return steps, release + 1, end
+
+
 def _schedule_rigid_slide(
     spec: SampleSpec,
     phys: PhysicalTrajectory,
@@ -333,6 +420,26 @@ def _schedule_rigid_slide(
     frame_out = np.zeros(total_frames, dtype=np.int64)
     rows: list[dict[str, Any]] = []
     pullout_frame: int | None = None
+    release = spec.experiment.apparatus_clamp.slip_mode != "natural"
+    recoil = spec.experiment.apparatus_clamp.slip_mode == "specimen_recoil"
+    release_summary = {}
+    release_payload = {}
+    if release:
+        coast = round(tl.coasting_duration_s * fps)
+        if recoil:
+            step_map, unload_frame, travel_end = _recoil_steps(phys, total_frames, f_slip, coast)
+        else:
+            step_map, unload_frame, travel_end = _release_steps(
+                phys, total_frames, f_slip, coast, spec.experiment.failure_rule.coasting_disp_mm, fps
+            )
+        frame_tip = np.zeros(total_frames)
+        release_payload = {"frame_tip_mm": frame_tip}
+        release_summary = {"unload_frame": unload_frame, "travel_end_frame": travel_end}
+        if recoil:
+            release_summary.update(release_frame=unload_frame - 1, jaw_stop_frame=unload_frame - 1 + coast)
+            axis = phys.field_arrays["step_axis_mm"]
+            frame_axis = np.zeros((total_frames, axis.shape[1]))
+            release_payload.update(frame_axis_mm=frame_axis)
 
     for i in range(total_frames):
         t_sec = round(i / fps, 6)
@@ -358,6 +465,8 @@ def _schedule_rigid_slide(
         if i < f_slip:
             pre_end_s = max(0, s_first - 1)
             s_val = pre_end_s * ((i - f_start) / max(1, (f_slip - 1) - f_start)) if (f_slip - 1) > f_start else 0.0
+        elif release:
+            s_val = step_map[i]
         else:
             p_after = (i - f_slip) / max(1, (total_frames - 1) - f_slip)
             s_val = s_first + (n_steps - 1 - s_first) * p_after
@@ -368,14 +477,18 @@ def _schedule_rigid_slide(
 
         ch_mm = float(np.interp(s_val, src_idx, phys.disps_mm))
         load_kN = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.loads_kN))
-        gauge_el = 0.0 if is_out else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
+        if recoil:
+            lo, hi = math.floor(s_val), math.ceil(s_val)
+            frame_axis[i] = axis[lo] + (s_val - lo) * (axis[hi] - axis[lo])
+        relaxed = is_out and not recoil
+        gauge_el = 0.0 if relaxed else float(np.interp(s_val, src_idx, phys.gauge_elongs_mm))
         e_eng = gauge_el / ms.gauge_length_mm
-        a_ratio = 1.0 if is_out else float(np.interp(s_val, src_idx, phys.min_area_ratios))
+        a_ratio = 1.0 if relaxed else float(np.interp(s_val, src_idx, phys.min_area_ratios))
         s_eng = (load_kN * 1000.0) / a0
         s_true = (load_kN * 1000.0) / max(1e-9, a_ratio * a0)
-        e_true = math.log(1.0 + max(0.0, e_eng))
+        e_true = math.log(1.0 + (e_eng if recoil else max(0.0, e_eng)))
 
-        eps_i = 0.0 if is_out else float(np.interp(s_val, src_idx, step_eps))
+        eps_i = 0.0 if relaxed else float(np.interp(s_val, src_idx, step_eps))
         slip_i = ch_mm if is_out else float(np.interp(s_val, src_idx, step_slip))
         jaw_mm = ch_mm if is_out else max(0.0, ch_mm - load_kN / k_m)
         bar_lip_mm = 0.0 if is_out else max(0.0, jaw_mm - slip_i)
@@ -384,6 +497,10 @@ def _schedule_rigid_slide(
         frame_jaw[i] = jaw_mm
         frame_bar_lip[i] = bar_lip_mm
         frame_eps[i] = eps_i
+        if release:
+            frame_tip[i] = np.interp(s_val, src_idx, phys.field_arrays["step_tip_mm"])
+            frame_bar_lip[i] = np.interp(s_val, src_idx, phys.field_arrays["step_bar_lip_mm"])
+            slip_i = jaw_mm - frame_bar_lip[i]
         frame_slip[i] = slip_i
         frame_rem[i] = 0.0 if is_out else float(np.interp(s_val, src_idx, step_rem))
         frame_out[i] = 1 if is_out else 0
@@ -405,7 +522,13 @@ def _schedule_rigid_slide(
             )
         )
 
+    if spec.experiment.apparatus_clamp.slip_mode == "sudden_release":
+        if np.max(np.abs(np.diff(frame_jaw))) * fps > SUDDEN_JAW_SPEED_LIMIT_MM_S:
+            raise ValidationError("Excessive sudden-release jaw speed")
+        # max_crosshead_disp_mm in phys.summary covers the entire solver run.
+        release_summary["rendered_max_crosshead_disp_mm"] = max(row["crosshead_disp_mm"] for row in rows)
     npz_payload: dict[str, Any] = {
+        **release_payload,
         "driver_mode": np.array("rigid_slide"),
         "solver_backend": np.array(phys.backend),
         "frame_crosshead_mm": frame_ch,
@@ -421,6 +544,7 @@ def _schedule_rigid_slide(
         "total_frames": total_frames,
         "duration_s": tl.duration_s,
         "fps": fps,
+        **release_summary,
         "slip_onset_frame": f_slip,
         "pullout_frame": pullout_frame,
     }

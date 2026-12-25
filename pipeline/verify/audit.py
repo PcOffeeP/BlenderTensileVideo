@@ -17,6 +17,7 @@ from pipeline.spec.geometry import compute_cfrp_tow_break_z_mm
 from pipeline.spec.validator import classify_fracture_site_mm, validate_sample
 from pipeline.timeline.scheduler import (
     RenderTrajectory,
+    SUDDEN_JAW_SPEED_LIMIT_MM_S,
     compute_spec_digest,
     compute_trajectory_digest,
     load_curve_csv_rows,
@@ -36,6 +37,75 @@ MATERIAL_TO_DOWNSTREAM = {
     "复材": "复材",
     "陶瓷": "其他(无机非)",
 }
+
+
+def _verify_slip_release(pkg: RenderTrajectory, rows: list[dict[str, Any]], data) -> None:
+    ac = pkg.populated_spec.experiment.apparatus_clamp
+    onset = pkg.summary["slip_onset_frame"]
+    loss = pkg.summary["unload_frame"]
+    clear = pkg.summary["pullout_frame"]
+    end = pkg.summary["travel_end_frame"]
+    tl = pkg.populated_spec.production.timeline
+    recoil = ac.slip_mode == "specimen_recoil"
+    if not (0 < onset < loss < clear < end < len(rows) - 1
+            and (recoil or end - clear == round(tl.coasting_duration_s * tl.fps))):
+        raise AssertionError("Invalid slip release event order")
+    jaw, lip, tip = (data[key] for key in ("frame_jaw_disp_mm", "frame_bar_lip_mm", "frame_tip_mm"))
+    slip = data["frame_slip_mm"]
+    flags = data["frame_is_pulled_out"]
+    contact = data["frame_rem_contact_mm"]
+    if not all(x.shape == (len(rows),) and np.isfinite(x).all() for x in (jaw, lip, tip, slip, flags, contact)):
+        raise AssertionError("Missing or nonfinite slip samples")
+    if not np.allclose(jaw - lip, slip, rtol=0, atol=1e-7) or max(slip[:onset]) >= 0.05 or slip[onset] < 0.05:
+        raise AssertionError("Incorrect relative slip or onset")
+    if recoil:
+        release, stop = pkg.summary["release_frame"], pkg.summary["jaw_stop_frame"]
+        if not (release == loss - 1 and clear == loss + 1 and stop == clear + 1 and end == stop + 3):
+            raise AssertionError("Invalid recoil timing")
+        # Freeze the loaded lip in world space. A jaw-only withdrawal must fail.
+        if (tip[stop] + ac.embed_length_mm >= jaw[release]
+                or tip[release] - tip[end] < ac.embed_length_mm
+                or jaw[end] - jaw[release] > 0.05 * ac.embed_length_mm):
+            raise AssertionError("Specimen must recoil past the original jaw")
+        axis = data["frame_axis_mm"]
+        ms = pkg.populated_spec.experiment.material_specimen
+        if (axis.shape != (len(rows), 25) or not np.isfinite(axis).all()
+                or np.any(axis[:, 0] != 0) or not np.allclose(axis[:, -1], lip)
+                or np.min(np.diff(axis, axis=1)) <= -ms.free_length_mm / 24
+                or np.any(axis[end:] != axis[end])):
+            raise AssertionError("Invalid recoil specimen stations")
+        gauge = axis[:, 18] - axis[:, 6]
+        if (not np.allclose(gauge, [r["gauge_elong_mm"] for r in rows], atol=1e-6)
+                or not np.allclose(gauge / ms.gauge_length_mm, data["frame_eps_uni"], atol=1e-7)
+                or not gauge[release] > gauge[loss] > gauge[clear] > gauge[end]
+                or abs(gauge[end]) > 0.1 * gauge[release]):
+            raise AssertionError("Missing or inconsistent gauge recoil")
+    elif ac.slip_mode == "sudden_release":
+        if not 2 <= loss - onset <= 4 or max(slip[:loss]) > ac.embed_length_mm * 0.05:
+            raise AssertionError("Expected micro-slip and immediate unloading")
+        # A visual pacing bound, not a measured machine specification.
+        if np.max(np.abs(np.diff(jaw))) * tl.fps > SUDDEN_JAW_SPEED_LIMIT_MM_S:
+            raise AssertionError("Excessive sudden-release jaw speed")
+        if np.any(np.diff(jaw[clear:end + 1], n=2) >= 0):
+            raise AssertionError("Expected smooth braking after exit")
+    elif clear - loss != 3 or slip[loss - 1] < ac.embed_length_mm / 2:
+        raise AssertionError("Missing progressive slip or rapid exit")
+    if rows[loss - 1]["load_kN"] <= 0 or any(r["load_kN"] != 0 for r in rows[loss:]):
+        raise AssertionError("Incorrect load drop at release")
+    if np.any(contact[:loss] <= 0) or np.any(contact[loss:] != 0) or tip[loss] <= tip[clear]:
+        raise AssertionError("Missing contact loss or tip recoil")
+    outside = jaw - tip >= ac.embed_length_mm
+    if (int(data["pullout_frame"]) != clear or not np.array_equal(flags, outside)
+            or not np.array_equal(outside, np.arange(len(rows)) >= clear)):
+        raise AssertionError("Tip geometry disagrees with pullout frame")
+    coast_mm = pkg.populated_spec.experiment.failure_rule.coasting_disp_mm
+    if recoil:
+        if abs(jaw[stop] - jaw[release] - coast_mm) > 1e-3 or np.ptp(jaw[stop:]) > 1e-5:
+            raise AssertionError("Incorrect recoil coasting travel")
+    elif abs(jaw[end] - jaw[clear] - coast_mm) > 1e-6 or np.any(np.diff(jaw[clear:end+1]) <= 0):
+        raise AssertionError("Incorrect release coasting travel")
+    if any(np.any(a[end:] != a[end]) for a in (jaw, lip, tip, data["frame_eps_uni"])):
+        raise AssertionError("Unexpected motion in stationary tail")
 
 
 def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
@@ -86,11 +156,15 @@ def verify_trajectory_physics(pkg: RenderTrajectory) -> dict[str, Any]:
 
     if spec.experiment.apparatus_clamp.clamp_state == "未夹紧":
         max_strain = max(r["extensometer_strain"] for r in rows)
-        if max_strain >= 0.02 or disps[-1] < 0.35 * spec.experiment.apparatus_clamp.embed_length_mm:
+        # A11 admission stays below 2%. The independent motion preview is not an A11 sample.
+        preview = spec.experiment.apparatus_clamp.slip_mode == "specimen_recoil"
+        if max_strain >= (0.13 if preview else 0.02) or disps[-1] < 0.35 * spec.experiment.apparatus_clamp.embed_length_mm:
             raise AssertionError(f"Unclamped slip invariants failed: max_strain={max_strain}, end_disp={disps[-1]}")
 
     if pkg.driver_mode in ("multi_tow_rigid", "rigid_slide") and pkg.npz_path.is_file():
         npz_chk = np.load(pkg.npz_path, allow_pickle=False)
+        if spec.experiment.apparatus_clamp.slip_mode != "natural":
+            _verify_slip_release(pkg, rows, npz_chk)
         if "frame_jaw_disp_mm" in npz_chk:
             frame_jaw = npz_chk["frame_jaw_disp_mm"]
             k_m = float(spec.experiment.apparatus_clamp.machine_stiffness_kN_per_mm)
@@ -259,7 +333,8 @@ def build_downstream_timeline_entry(
         "pool": spec.pool,
         "archetype": spec.archetype,
         "variant": spec.variant,
-        "fold_assignment": {f"fold_{k}": fold_label for k in range(3)},
+        "fold_assignment": ({} if spec.experiment.apparatus_clamp.slip_mode == "specimen_recoil"
+                            else {f"fold_{k}": fold_label for k in range(3)}),
         "material_type": MATERIAL_TO_DOWNSTREAM[ms.material_family],
         "fps": fps,
         "total_frames": len(pts_table),
@@ -371,7 +446,8 @@ def verify_rendered_sample(
             delam_drop_frames=pkg.summary.get("delam_drop_frames"),
             slip_onset_frame=pkg.summary.get("slip_onset_frame"),
         )
-        tl_dir = out_dir / "timelines"
+        preview = active_spec.experiment.apparatus_clamp.slip_mode == "specimen_recoil"
+        tl_dir = out_dir / ("preview_timelines" if preview else "timelines")
         tl_dir.mkdir(parents=True, exist_ok=True)
         (tl_dir / f"{active_spec.sample_id}.timeline.json").write_text(
             json.dumps(timeline_entry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

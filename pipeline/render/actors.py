@@ -25,6 +25,7 @@ from pipeline.spec.definitions import SampleSpec
 from pipeline.spec.geometry import (
     evaluate_elastic_bar_from_strain,
     evaluate_slip_bar_coords,
+    free_mask_profile,
     measure_elastic_elongations,
 )
 from pipeline.studio.builder import MM_TO_BU, StudioRig, add_box
@@ -277,6 +278,8 @@ def setup_rigid_slide_actor(
         if "frame_bar_lip_mm" in npz
         else np.maximum(0.0, frame_jaw - frame_slip)
     )
+    frame_tip = npz["frame_tip_mm"] if ac.slip_mode != "natural" else None
+    axis = npz["frame_axis_mm"] if ac.slip_mode == "specimen_recoil" else None
     pull_f_raw = int(npz["pullout_frame"])
     pull_f = pull_f_raw if pull_f_raw >= 0 else round(0.8 * spec.total_frames)
 
@@ -284,8 +287,14 @@ def setup_rigid_slide_actor(
     embed = ac.embed_length_mm
     w_mm, t_mm = ms.width_mm, ms.thickness_mm or ms.width_mm
     z_vals = np.linspace(-half_l - embed, half_l + embed, 96)
+    material = rig.materials["steel"]
+    if axis is not None:
+        # Keep material stations (including both gauge marks) on actual mesh rings.
+        stations = np.linspace(-half_l, half_l, axis.shape[1])
+        z_vals = np.r_[-half_l - embed, stations, half_l + embed]
+        material = rig.materials["polymer"]
     bar_obj, bar_rest = build_bar_mesh_obj(
-        "Slide_Coupon", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_vals, 8, 4, rig.materials["steel"], col=rig.collection
+        "Slide_Coupon", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_vals, 8, 4, material, col=rig.collection
     )
     marker_flags = resolve_studio_marker_flags(spec.production.studio.markers)
     scuff_z0 = half_l + 0.5 * embed
@@ -303,13 +312,15 @@ def setup_rigid_slide_actor(
         else None
     )
     g0, g1 = ms.gauge_span_mm
+    ink = rig.materials["ink_light" if axis is not None else "ink_dark"]
+    mark_size = (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0084 if axis is not None else 0.0042)
     g_low = (
-        add_box("Slide_GaugeLow", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        add_box("Slide_GaugeLow", mark_size, mat=ink, bevel=0.0, col=rig.collection)
         if marker_flags["gauge_marks"]
         else None
     )
     g_high = (
-        add_box("Slide_GaugeHigh", (w_mm * MM_TO_BU * 1.015, t_mm * MM_TO_BU * 1.025, 0.0042), mat=rig.materials["ink_dark"], bevel=0.0, col=rig.collection)
+        add_box("Slide_GaugeHigh", mark_size, mat=ink, bevel=0.0, col=rig.collection)
         if marker_flags["gauge_marks"]
         else None
     )
@@ -321,21 +332,37 @@ def setup_rigid_slide_actor(
         rig.upper_rod.location.z = rod_base_z + jaw_bu
         eps_i = float(frame_eps[i])
         lip_i = float(frame_bar_lip[i])
-        z_def, sc = evaluate_slip_bar_coords(
-            eps_i, lip_i, bar_rest[:, 2], ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
-        )
+        tip_delta = 0.0 if frame_tip is None else float(frame_tip[i]) - lip_i
+        if axis is not None:
+            # The released span is still strained while the jaw load is zero.
+            displacement = axis[i]
+            z_def = bar_rest[:, 2] + np.interp(bar_rest[:, 2], stations, displacement)
+            sc = 1.0 - ms.poisson_ratio * eps_i * free_mask_profile(bar_rest[:, 2], ms.free_length_mm)
+            z_marks = [g0 + displacement[6], g1 + displacement[18], scuff_z0 + lip_i]
+            if g_low is not None and g_high is not None:
+                for mark in (g_low, g_high):
+                    mark.scale.x = mark.scale.y = 1.0 - ms.poisson_ratio * eps_i
+        else:
+            z_def, sc = evaluate_slip_bar_coords(
+                eps_i, lip_i, bar_rest[:, 2], ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+            )
+            z_marks, _ = evaluate_slip_bar_coords(
+                eps_i, lip_i, np.array([g0, g1, scuff_z0]), ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+            )
+        # Interpolate from the original lip material point to the solved free end.
+        z_def += tip_delta * np.clip((bar_rest[:, 2] - half_l) / embed, 0.0, 1.0)
         apply_coords_mm(bar_obj, np.column_stack([bar_rest[:, 0] * sc, bar_rest[:, 1] * sc, z_def]))
-        z_marks, _ = evaluate_slip_bar_coords(
-            eps_i, lip_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
-        )
         if g_low is not None and g_high is not None:
             g_low.location.z = float(z_marks[0]) * MM_TO_BU
             g_high.location.z = float(z_marks[1]) * MM_TO_BU
         if scuff_obj is not None:
-            scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
+            scuff_obj.location.z = (float(z_marks[2]) + 0.5 * tip_delta) * MM_TO_BU
+            scuff_obj.scale.z = 1.0 + tip_delta / embed
 
     max_f = max(0, spec.total_frames - 1)
     raw_indices = [0, round(0.40 * max_f), pull_f - 25, pull_f + 45]
+    if frame_tip is not None:
+        raw_indices = [0, pkg.summary["unload_frame"] - 1, pull_f, pkg.summary["travel_end_frame"]]
     checkup_indices = [max(0, min(max_f, idx)) for idx in raw_indices]
     return set_frame, checkup_indices, {"pullout_frame": pull_f_raw if pull_f_raw >= 0 else None}
 

@@ -78,6 +78,7 @@ class ApparatusClampSpec:
     static_friction_limit_kN: float | None = None
     kinetic_friction_ratio: float = 0.36
     serration_pitch_mm: float = 0.72
+    slip_mode: Literal["natural", "gradual_release", "sudden_release", "specimen_recoil"] = "natural"
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ class TimelinePlan:
     """Director timeline pacing (D1 + G1-G5 + J3) mapping physical displacement -> video frames."""
 
     preset_id: str
-    displacement_profile: Literal["近似匀速", "弹塑双段匀速", "缓起加速", "分段停载"]  # D1
+    displacement_profile: Literal["近似匀速", "弹塑双段匀速", "缓起加速", "分段停载", "分阶段变化"]  # D1
     duration_s: float  # G1
     load_start_s: float  # G2
     first_event_s: float | None  # G3
@@ -247,7 +248,11 @@ class SampleSpec:
         return replace(self, measured_deformation=measured)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # Keep pre-release spec digests stable for all existing trajectories.
+        if self.experiment.apparatus_clamp.slip_mode == "natural":
+            data["experiment"]["apparatus_clamp"].pop("slip_mode")
+        return data
 
     def to_json(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -331,6 +336,12 @@ def experiment_physics_fingerprint(experiment: ExperimentSpec) -> str:
     for section in ("material_specimen", "apparatus_clamp", "failure_rule"):
         payload[section].pop("preset_id", None)
     # Strip inactive mechanism parameters so tweaking unused knobs cannot fake physics diversity
+    if experiment.apparatus_clamp.slip_mode == "natural":
+        payload["apparatus_clamp"].pop("slip_mode")
+    else:
+        # Imprint spacing only changes shading. Normalize to the original
+        # default to preserve digests for existing default-pitch decks.
+        payload["apparatus_clamp"]["serration_pitch_mm"] = ApparatusClampSpec.serration_pitch_mm
     if experiment.apparatus_clamp.clamp_state != "未夹紧":
         payload["apparatus_clamp"].pop("static_friction_limit_kN", None)
         payload["apparatus_clamp"].pop("kinetic_friction_ratio", None)
