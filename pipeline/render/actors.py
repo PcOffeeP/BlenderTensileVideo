@@ -23,6 +23,7 @@ from pipeline.post_fracture import (
 )
 from pipeline.spec.definitions import SampleSpec
 from pipeline.spec.geometry import (
+    compute_unclamped_popout_recoil_mm,
     evaluate_elastic_bar_from_strain,
     evaluate_slip_bar_coords,
     measure_elastic_elongations,
@@ -132,13 +133,13 @@ def setup_field_3d_actor(
 
     mat_s, mat_c = rig.materials["steel"], rig.materials["steel_core"]
     intact_obj, intact_rest = build_bar_mesh_obj(
-        "Field3D_IntactBar", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_full, 12, 6, mat_s, col=rig.collection
+        "Field3D_IntactBar", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_full, 12, 6, mat_s, col=rig.collection, smooth_sides=True
     )
     low_obj, low_rest = build_bar_mesh_obj(
-        "Field3D_LowerHalf", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_low, 12, 6, mat_s, mat_c, cap_top=True, col=rig.collection
+        "Field3D_LowerHalf", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_low, 12, 6, mat_s, mat_c, cap_top=True, col=rig.collection, smooth_sides=True
     )
     high_obj, high_rest = build_bar_mesh_obj(
-        "Field3D_UpperHalf", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_high, 12, 6, mat_s, mat_c, cap_bottom=True, col=rig.collection
+        "Field3D_UpperHalf", (-0.5 * w_mm, 0.5 * w_mm), (-0.5 * t_mm, 0.5 * t_mm), z_high, 12, 6, mat_s, mat_c, cap_bottom=True, col=rig.collection, smooth_sides=True
     )
 
     for r_arr in (low_rest, high_rest):
@@ -279,6 +280,7 @@ def setup_rigid_slide_actor(
     )
     pull_f_raw = int(npz["pullout_frame"])
     pull_f = pull_f_raw if pull_f_raw >= 0 else round(0.8 * spec.total_frames)
+    release_load_kN = float(npz["release_load_kN"]) if "release_load_kN" in npz else 0.0
 
     half_l = 0.5 * ms.free_length_mm
     embed = ac.embed_length_mm
@@ -324,15 +326,29 @@ def setup_rigid_slide_actor(
         z_def, sc = evaluate_slip_bar_coords(
             eps_i, lip_i, bar_rest[:, 2], ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
         )
-        apply_coords_mm(bar_obj, np.column_stack([bar_rest[:, 0] * sc, bar_rest[:, 1] * sc, z_def]))
+        frames_since_popout = (i - pull_f_raw) if pull_f_raw >= 0 else -1
+        dx_rec, dz_rec = compute_unclamped_popout_recoil_mm(
+            bar_rest[:, 2], ms.free_length_mm, embed, frames_since_popout, release_load_kN, spec.seed
+        )
+        apply_coords_mm(
+            bar_obj,
+            np.column_stack([bar_rest[:, 0] * sc + dx_rec, bar_rest[:, 1] * sc, z_def + dz_rec]),
+        )
+        mark_s = np.array([g0, g1, scuff_z0], dtype=np.float64)
         z_marks, _ = evaluate_slip_bar_coords(
-            eps_i, lip_i, np.array([g0, g1, scuff_z0], dtype=np.float64), ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+            eps_i, lip_i, mark_s, ms.free_length_mm, ms.gauge_span_mm, ms.poisson_ratio
+        )
+        dx_marks, dz_marks = compute_unclamped_popout_recoil_mm(
+            mark_s, ms.free_length_mm, embed, frames_since_popout, release_load_kN, spec.seed
         )
         if g_low is not None and g_high is not None:
-            g_low.location.z = float(z_marks[0]) * MM_TO_BU
-            g_high.location.z = float(z_marks[1]) * MM_TO_BU
+            g_low.location.x = float(dx_marks[0]) * MM_TO_BU
+            g_low.location.z = float(z_marks[0] + dz_marks[0]) * MM_TO_BU
+            g_high.location.x = float(dx_marks[1]) * MM_TO_BU
+            g_high.location.z = float(z_marks[1] + dz_marks[1]) * MM_TO_BU
         if scuff_obj is not None:
-            scuff_obj.location.z = float(z_marks[2]) * MM_TO_BU
+            scuff_obj.location.x = float(dx_marks[2]) * MM_TO_BU
+            scuff_obj.location.z = float(z_marks[2] + dz_marks[2]) * MM_TO_BU
 
     max_f = max(0, spec.total_frames - 1)
     raw_indices = [0, round(0.40 * max_f), pull_f - 25, pull_f + 45]

@@ -247,6 +247,10 @@ def validate_sample(spec: SampleSpec, *, allow_populated_d2_d6: bool = False) ->
             ac.static_friction_limit_kN is not None and ac.static_friction_limit_kN > 0.0,
             "Unclamped mode requires positive static_friction_limit_kN",
         )
+        _check(
+            ac.slip_subtype in ("gradual_stick_slip", "sudden_pop_out"),
+            f"Invalid unclamped slip_subtype: {ac.slip_subtype!r}",
+        )
         _check(fr.outcome == "未呈现破坏", "Unclamped slip specimen must have outcome='未呈现破坏'")
     elif ms.material_family == "复材" and fr.delam_stages:
         _check(
