@@ -3,7 +3,7 @@
 
 Requires Python 3.10+, openpyxl and ffprobe. Example from any directory::
 
-    python generator/export_video_labels.py --manifest datasets/video-V1/manifest.json \
+    python generator/export_video_labels.py --manifest <dataset-dir>/manifest.json \
         --output-dir /path/to/export
 
 The whole-video table follows annotation-table-full.csv. Exporting includes
@@ -526,9 +526,10 @@ def write_sheet(workbook, name, columns, rows, path_base=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    project = Path(__file__).resolve().parents[1]
-    default_manifest = project / "datasets/video-V1/manifest.json"
-    parser.add_argument("--manifest", "--index", dest="manifest", type=Path, default=default_manifest)
+    parser.add_argument(
+        "--manifest", "--index", dest="manifest", type=Path, required=True,
+        help="Path to dataset manifest.json",
+    )
     parser.add_argument("--review-dir", type=Path, help="Include this review queue in --summary")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output-dir", type=Path)
@@ -539,10 +540,7 @@ def main():
     if args.review_dir is not None and not args.summary:
         parser.error("--review-dir is only used with --summary")
     if args.summary:
-        queue = args.review_dir
-        if queue is None and index_path == default_manifest and (project / "review").is_dir():
-            queue = project / "review"
-        print(json.dumps(index_summary(json.loads(index_path.read_bytes()), queue), ensure_ascii=False, indent=2))
+        print(json.dumps(index_summary(json.loads(index_path.read_bytes()), args.review_dir), ensure_ascii=False, indent=2))
         return
     from openpyxl import Workbook, load_workbook
 

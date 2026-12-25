@@ -79,7 +79,7 @@ ffmpeg -framerate 30 -start_number 1 -i /absolute/new/output/metal/frames/%04d.p
 
 ## 第一阶段断裂参数入口
 
-用途与离散候选见 [专项设计](../docs/history/video-v1/fracture-variation-stage1.md)；候选视频、核验结果及待办仍只在 [项目入口](../README.md) 和 [V1 清单](../datasets/video-V1/manifest.json) 维护。新版本默认值用于与旧固定基准回归，已接受成片的同名JSON仍记录其原版本。工程守卫不表示材料、视觉或连续范围通过。
+用途与离散候选见 [专项设计](../docs/history/video-v1/fracture-variation-stage1.md)；本目录为历史归档工具，原 `datasets/video-V1/` 数据包已于 2026-12-25 退役移除。新版本默认值用于与旧固定基准回归，历史成片的同名 JSON 仍记录其原版本。工程守卫不表示材料、视觉或连续范围通过。
 
 | 入口 | 断裂相关参数 | 适用边界 |
 |---|---|---|
@@ -158,11 +158,11 @@ python3 generator/independent_batch_encode.py --case ductile_02 --frames /absolu
 工作簿的“核验说明”保留原六组标签、精确模拟帧与测量字段。导出报告按 ID 列出媒体校验与新增现象的依据。
 
 ```sh
-python3 generator/export_video_labels.py --summary
-python3 generator/export_video_labels.py --manifest datasets/video-V1/manifest.json --output-dir /absolute/new/label-output
+python3 generator/export_video_labels.py --manifest <dataset>/manifest.json --summary
+python3 generator/export_video_labels.py --manifest <dataset>/manifest.json --output-dir /absolute/new/label-output
 ```
 
-默认使用仓库内 V1 清单。项目内的 `--summary` 同时读取审核目录中未标记 `.review-queue-ignore` 的标准候选批次（要求本地 MP4 与同名 JSON 成对存在）；单独复制的数据包可用 `--manifest <数据包>/manifest.json` 查询或导出。验收时将导出的 `all_videos_tag.csv` 与包内 `labels.csv` 比对。
+`--manifest` 为必填参数（原 `datasets/video-V1/` 已于 2026-12-25 退役移除）。统计审核队列时可配合 `--review-dir review`（要求本地 MP4 与同名 JSON 成对存在）；验收时将导出的 `all_videos_tag.csv` 与包内 `labels.csv` 比对。
 
 适用范围为整段模拟视频标注整理；不创建下游13列输入或训练发布，不向切片复制整片标签。
 
